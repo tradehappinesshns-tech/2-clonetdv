@@ -33,6 +33,7 @@ import {
 } from './VsaVolumeIndicator';
 import { AsianRangePrimitive } from './AsianRangeIndicator';
 import { SfpPrimitive } from './SfpIndicator';
+import { TimingPrimitive, type M1BarLite } from './TimingIndicator';
 
 export const TF_SECONDS: Record<string, number> = {
   '5s': 5,
@@ -84,6 +85,7 @@ export interface ChartPaneProps {
   showVsaVolume: boolean;
   showAsianRange: boolean;
   showSfp: boolean;
+  showTiming: boolean;
   replayMode: ReplayMode;
   replayCurrentTime: number | null;
   isReplayDriver: boolean;
@@ -156,6 +158,7 @@ export default function ChartPane({
   showVsaVolume,
   showAsianRange,
   showSfp,
+  showTiming,
   replayMode,
   replayCurrentTime,
   isReplayDriver,
@@ -187,10 +190,12 @@ export default function ChartPane({
   const obPrimitiveRef = useRef<LuxOrderBlockPrimitive | null>(null);
   const asianRangePrimitiveRef = useRef<AsianRangePrimitive | null>(null);
   const sfpPrimitiveRef = useRef<SfpPrimitive | null>(null);
+  const timingPrimitiveRef = useRef<TimingPrimitive | null>(null);
   const bbManagerRef = useRef<DualBollingerBandsManager | null>(null);
 
   const fullCandlesRef = useRef<CandleWithVolume[]>([]);
   const candlesDataRef = useRef<CandleWithVolume[]>([]);
+  const m1CandlesRef = useRef<M1BarLite[]>([]);
   const isFetchingHistoryRef = useRef<boolean>(false);
 
   const symbolRef = useRef(symbol);
@@ -249,6 +254,10 @@ export default function ChartPane({
   useEffect(() => {
     sfpPrimitiveRef.current?.setEnabled(showSfp);
   }, [showSfp]);
+
+  useEffect(() => {
+    timingPrimitiveRef.current?.setEnabled(showTiming);
+  }, [showTiming]);
 
   useEffect(() => {
     bbManagerRef.current?.setEnabled(showBollingerBands, candlesDataRef.current);
@@ -374,6 +383,7 @@ export default function ChartPane({
     bbManagerRef.current?.update(visibleData);
     asianRangePrimitiveRef.current?.getParam()?.requestUpdate();
     sfpPrimitiveRef.current?.getParam()?.requestUpdate();
+    timingPrimitiveRef.current?.getParam()?.requestUpdate();
 
     if (visibleData.length > 0) {
       const last = visibleData[visibleData.length - 1];
@@ -567,6 +577,16 @@ export default function ChartPane({
     sfpPrimitive.setEnabled(showSfp);
     candleSeries.attachPrimitive(sfpPrimitive);
     sfpPrimitiveRef.current = sfpPrimitive;
+
+    // Gắn 3 Mốc Giờ UTC+7 (8h / 12h30 / 20h30) + Line M1 High/Low
+    const timingPrimitive = new TimingPrimitive(
+      () => candlesDataRef.current,
+      () => m1CandlesRef.current,
+      () => TF_SECONDS[timeframeRef.current] || 900
+    );
+    timingPrimitive.setEnabled(showTiming);
+    candleSeries.attachPrimitive(timingPrimitive);
+    timingPrimitiveRef.current = timingPrimitive;
 
     // Gắn LuxAlgo Order Block Primitive
     const obPrimitive = new LuxOrderBlockPrimitive(() => candlesDataRef.current);
@@ -786,6 +806,30 @@ export default function ChartPane({
         }
       }
     });
+
+    // Tải ngầm nhiều batch dữ liệu M1 để phủ đủ High/Low tại 8h, 12h30, 20h30 cho các ngày trước
+    if (timeframe !== '1m' && !SECOND_TFS.has(timeframe)) {
+      (async () => {
+        let collected: M1BarLite[] = [];
+        let endTime: number | undefined = undefined;
+
+        for (let page = 0; page < 4; page++) {
+          const batch = await fetchCandles(symbol, '1m', endTime);
+          if (batch.length === 0) break;
+
+          const mapped = batch.map((c) => ({
+            time: Number(c.time),
+            high: c.high,
+            low: c.low,
+          }));
+
+          collected = [...mapped, ...collected];
+          endTime = mapped[0].time;
+          m1CandlesRef.current = collected;
+          timingPrimitiveRef.current?.getParam()?.requestUpdate();
+        }
+      })();
+    }
   }, [symbol, timeframe]);
 
   useEffect(() => {
@@ -848,6 +892,17 @@ export default function ChartPane({
           const low = isSecondTf ? close : Number(msg.low ?? close);
           const vol = Number(msg.volume ?? msg.tick_volume ?? 1);
 
+          // Cập nhật nến M1 cho Timing 8h / 12h30 / 20h30
+          const m1BarTime = Math.floor(rawTime / 60) * 60;
+          const m1List = m1CandlesRef.current;
+          const lastM1 = m1List[m1List.length - 1];
+          if (lastM1 && lastM1.time === m1BarTime) {
+            lastM1.high = Math.max(lastM1.high, high);
+            lastM1.low = Math.min(lastM1.low, low);
+          } else if (!lastM1 || m1BarTime > lastM1.time) {
+            m1List.push({ time: m1BarTime, high, low });
+          }
+
           const full = fullCandlesRef.current;
           const lastCandle = full[full.length - 1];
 
@@ -877,6 +932,7 @@ export default function ChartPane({
               bbManagerRef.current?.update(candlesDataRef.current);
               asianRangePrimitiveRef.current?.getParam()?.requestUpdate();
               sfpPrimitiveRef.current?.getParam()?.requestUpdate();
+              timingPrimitiveRef.current?.getParam()?.requestUpdate();
               setOhlc({ o: updated.open, h: updated.high, l: updated.low, c: updated.close });
               if (pineScriptsRef.current.some((s) => s.visible)) {
                 recomputePineIndicators();
@@ -965,6 +1021,11 @@ export default function ChartPane({
           {SECOND_TFS.has(timeframe) && (
             <span className="text-[10px] bg-amber-100 text-amber-800 px-1.5 rounded font-medium">
               Seconds
+            </span>
+          )}
+          {showTiming && (
+            <span className="text-[10px] bg-rose-100 text-rose-800 px-1.5 rounded font-semibold">
+              8h · 12h30 · 20h30
             </span>
           )}
           {showSfp && (

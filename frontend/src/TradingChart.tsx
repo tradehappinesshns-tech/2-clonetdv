@@ -104,6 +104,7 @@ export default function TradingChart() {
   const [showIndicatorsMenu, setShowIndicatorsMenu] = useState(false);
 
   // Các chỉ báo tích hợp độc lập
+  const [showTiming, setShowTiming] = useState(true);
   const [showSfp, setShowSfp] = useState(true);
   const [showAsianRange, setShowAsianRange] = useState(true);
   const [showVsaVolume, setShowVsaVolume] = useState(true);
@@ -292,6 +293,7 @@ export default function TradingChart() {
       showVsaVolume={showVsaVolume}
       showAsianRange={showAsianRange}
       showSfp={showSfp}
+      showTiming={showTiming}
       replayMode={replayMode}
       replayCurrentTime={replayCurrentTime}
       isReplayDriver={idx === replayDriverIndex}
@@ -475,7 +477,7 @@ export default function TradingChart() {
           <button
             onClick={() => setShowIndicatorsMenu((v) => !v)}
             className={`flex items-center gap-1 px-2 py-1 rounded cursor-pointer ${
-              showSfp || showAsianRange || showVsaVolume || showBollingerBands || showOrderBlocks
+              showTiming || showSfp || showAsianRange || showVsaVolume || showBollingerBands || showOrderBlocks
                 ? 'bg-[#e3effd] text-[#2962ff] font-medium'
                 : 'hover:bg-[#f0f3fa]'
             }`}
@@ -490,6 +492,22 @@ export default function TradingChart() {
               <div className="px-3 py-1 text-[10px] font-semibold text-gray-400 tracking-wider">
                 CHỈ BÁO TÍCH HỢP
               </div>
+
+              <button
+                onClick={() => setShowTiming((v) => !v)}
+                className="w-full text-left px-3 py-1.5 hover:bg-[#f0f3fa] flex items-center justify-between font-medium cursor-pointer"
+              >
+                <span>3 Mốc Giờ UTC+7 (8h / 12h30 / 20h30)</span>
+                <span
+                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                    showTiming
+                      ? 'bg-emerald-100 text-emerald-700'
+                      : 'bg-gray-100 text-gray-500'
+                  }`}
+                >
+                  {showTiming ? 'BẬT' : 'TẮT'}
+                </span>
+              </button>
 
               <button
                 onClick={() => setShowSfp((v) => !v)}
