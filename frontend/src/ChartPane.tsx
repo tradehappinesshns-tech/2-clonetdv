@@ -72,10 +72,22 @@ export interface ChartPaneProps {
   syncedTime: number | null;
   pineScripts: ActivePineScript[];
   showOrderBlocks: boolean;
+  // Shared Multi-TF Replay Props
+  replayMode: ReplayMode;
+  replayCurrentTime: number | null;
+  isReplayDriver: boolean;
+  isReplayPlaying: boolean;
+  replaySpeed: number;
+  onReplayCutSelected: (timestamp: number) => void;
+  onReplayTimeAdvance: (timestamp: number) => void;
+  onReplayTogglePlay: () => void;
+  onReplaySpeedChange: (speed: number) => void;
+  onReplaySelectRequest: () => void;
+  onReplayExit: () => void;
+  // Signals
   undoSignal: number;
   clearSignal: number;
   screenshotSignal: number;
-  replayTriggerSignal: number;
   onSelectPane: () => void;
   onToolUsed: () => void;
   onCrosshairTimeChange: (time: number | null) => void;
@@ -130,10 +142,20 @@ export default function ChartPane({
   syncedTime,
   pineScripts,
   showOrderBlocks,
+  replayMode,
+  replayCurrentTime,
+  isReplayDriver,
+  isReplayPlaying,
+  replaySpeed,
+  onReplayCutSelected,
+  onReplayTimeAdvance,
+  onReplayTogglePlay,
+  onReplaySpeedChange,
+  onReplaySelectRequest,
+  onReplayExit,
   undoSignal,
   clearSignal,
   screenshotSignal,
-  replayTriggerSignal,
   onSelectPane,
   onToolUsed,
   onCrosshairTimeChange,
@@ -161,16 +183,14 @@ export default function ChartPane({
   const firstPointRef = useRef<ChartPoint | null>(null);
   const pineScriptsRef = useRef<ActivePineScript[]>(pineScripts);
 
-  // Replay refs
-  const replayModeRef = useRef<ReplayMode>('off');
-  const replayIndexRef = useRef<number>(0);
+  // Shared Replay Refs
+  const replayModeRef = useRef<ReplayMode>(replayMode);
+  const replayCurrentTimeRef = useRef<number | null>(replayCurrentTime);
+  const isReplayDriverRef = useRef<boolean>(isReplayDriver);
   const replayTimerRef = useRef<number | null>(null);
   const replayCutLineRef = useRef<HTMLDivElement | null>(null);
   const syncLineRef = useRef<HTMLDivElement | null>(null);
 
-  const [replayMode, setReplayMode] = useState<ReplayMode>('off');
-  const [isReplayPlaying, setIsReplayPlaying] = useState(false);
-  const [replaySpeed, setReplaySpeed] = useState<number>(1);
   const [replayProgress, setReplayProgress] = useState({ current: 0, total: 0 });
   const [ohlc, setOhlc] = useState<{ o: number; h: number; l: number; c: number } | null>(null);
 
@@ -266,16 +286,6 @@ export default function ChartPane({
     }
   }, [screenshotSignal]);
 
-  useEffect(() => {
-    if (replayTriggerSignal > 0 && isActiveRef.current) {
-      if (replayModeRef.current === 'off') {
-        enterReplaySelectMode();
-      } else {
-        exitReplay();
-      }
-    }
-  }, [replayTriggerSignal]);
-
   // Đồng bộ đường gióng thời gian giữa các khung
   useEffect(() => {
     if (!syncLineRef.current || !chartRef.current) return;
@@ -326,90 +336,95 @@ export default function ChartPane({
 
   const syncSeriesData = (data: CandlestickData<Time>[]) => {
     fullCandlesRef.current = data;
-    renderVisibleCandles(data);
+    if (replayModeRef.current === 'active' && replayCurrentTimeRef.current !== null) {
+      applyReplayTimestamp(replayCurrentTimeRef.current);
+    } else {
+      renderVisibleCandles(data);
+    }
   };
 
-  // Replay controls
-  const stopReplayTimer = () => {
+  // Cắt và cập nhật nến của khung này theo mốc thời gian chung (Multi-TF Replay Sync)
+  const applyReplayTimestamp = (targetTs: number) => {
+    const full = fullCandlesRef.current;
+    if (full.length === 0) return;
+
+    const sliced = full.filter((c) => Number(c.time) <= targetTs);
+    if (sliced.length === 0) {
+      renderVisibleCandles([full[0]]);
+      setReplayProgress({ current: 1, total: full.length });
+      return;
+    }
+
+    renderVisibleCandles(sliced);
+    setReplayProgress({ current: sliced.length, total: full.length });
+  };
+
+  // Lắng nghe thay đổi trạng thái Replay từ TradingChart
+  useEffect(() => {
+    replayModeRef.current = replayMode;
+    isReplayDriverRef.current = isReplayDriver;
+
+    if (replayMode !== 'selecting' && replayCutLineRef.current) {
+      replayCutLineRef.current.style.display = 'none';
+    }
+
+    if (replayMode === 'off') {
+      if (replayTimerRef.current !== null) {
+        window.clearInterval(replayTimerRef.current);
+        replayTimerRef.current = null;
+      }
+      renderVisibleCandles([...fullCandlesRef.current]);
+    }
+  }, [replayMode, isReplayDriver]);
+
+  // Khi mốc thời gian Replay chung thay đổi -> Mọi khung đều cập nhật theo
+  useEffect(() => {
+    replayCurrentTimeRef.current = replayCurrentTime;
+    if (replayMode === 'active' && replayCurrentTime !== null) {
+      applyReplayTimestamp(replayCurrentTime);
+    }
+  }, [replayCurrentTime, replayMode]);
+
+  // Hàm tiến 1 nhịp cho khung thời gian nhỏ nhất (Driver)
+  const stepDriverForward = () => {
+    const full = fullCandlesRef.current;
+    const curTs = replayCurrentTimeRef.current;
+    if (full.length === 0 || curTs === null) return;
+
+    const nextCandle = full.find((c) => Number(c.time) > curTs);
+    if (!nextCandle) {
+      if (replayTimerRef.current !== null) {
+        window.clearInterval(replayTimerRef.current);
+        replayTimerRef.current = null;
+      }
+      if (isReplayPlaying) {
+        onReplayTogglePlay();
+      }
+      return;
+    }
+
+    onReplayTimeAdvance(Number(nextCandle.time));
+  };
+
+  // Bộ đếm Auto-Play chạy trên khung nhỏ nhất (Driver) và phát thời gian sang các khung khác
+  useEffect(() => {
     if (replayTimerRef.current !== null) {
       window.clearInterval(replayTimerRef.current);
       replayTimerRef.current = null;
     }
-    setIsReplayPlaying(false);
-  };
 
-  const enterReplaySelectMode = () => {
-    stopReplayTimer();
-    onToolUsed();
-    setReplayMode('selecting');
-    replayModeRef.current = 'selecting';
-  };
-
-  const startReplayAtIndex = (idx: number) => {
-    const full = fullCandlesRef.current;
-    if (full.length === 0) return;
-
-    const clampedIdx = Math.max(0, Math.min(idx, full.length - 1));
-    replayIndexRef.current = clampedIdx;
-    replayModeRef.current = 'active';
-    setReplayMode('active');
-    setReplayProgress({ current: clampedIdx + 1, total: full.length });
-
-    if (replayCutLineRef.current) {
-      replayCutLineRef.current.style.display = 'none';
+    if (replayMode === 'active' && isReplayPlaying && isReplayDriver) {
+      const intervalMs = Math.max(80, Math.round(600 / replaySpeed));
+      replayTimerRef.current = window.setInterval(stepDriverForward, intervalMs);
     }
-    renderVisibleCandles(full.slice(0, clampedIdx + 1));
-  };
 
-  const stepReplayForward = () => {
-    const full = fullCandlesRef.current;
-    const nextIdx = replayIndexRef.current + 1;
-    if (nextIdx >= full.length) {
-      stopReplayTimer();
-      return;
-    }
-    replayIndexRef.current = nextIdx;
-    setReplayProgress({ current: nextIdx + 1, total: full.length });
-
-    const nextCandle = full[nextIdx];
-    candlesDataRef.current.push(nextCandle);
-    candleSeriesRef.current?.update(nextCandle);
-    lineSeriesRef.current?.update({ time: nextCandle.time, value: nextCandle.close });
-    setOhlc({ o: nextCandle.open, h: nextCandle.high, l: nextCandle.low, c: nextCandle.close });
-    recomputePineIndicators();
-  };
-
-  const toggleReplayPlay = () => {
-    if (isReplayPlaying) {
-      stopReplayTimer();
-      return;
-    }
-    if (replayIndexRef.current >= fullCandlesRef.current.length - 1) return;
-
-    setIsReplayPlaying(true);
-    const intervalMs = Math.max(80, Math.round(600 / replaySpeed));
-    replayTimerRef.current = window.setInterval(stepReplayForward, intervalMs);
-  };
-
-  const changeReplaySpeed = (speed: number) => {
-    setReplaySpeed(speed);
-    if (isReplayPlaying) {
-      stopReplayTimer();
-      setIsReplayPlaying(true);
-      const intervalMs = Math.max(80, Math.round(600 / speed));
-      replayTimerRef.current = window.setInterval(stepReplayForward, intervalMs);
-    }
-  };
-
-  const exitReplay = () => {
-    stopReplayTimer();
-    setReplayMode('off');
-    replayModeRef.current = 'off';
-    if (replayCutLineRef.current) {
-      replayCutLineRef.current.style.display = 'none';
-    }
-    renderVisibleCandles([...fullCandlesRef.current]);
-  };
+    return () => {
+      if (replayTimerRef.current !== null) {
+        window.clearInterval(replayTimerRef.current);
+        replayTimerRef.current = null;
+      }
+    };
+  }, [replayMode, isReplayPlaying, isReplayDriver, replaySpeed]);
 
   const fetchCandles = async (sym: string, tf: string, endTime?: number) => {
     try {
@@ -520,23 +535,23 @@ export default function ChartPane({
       onSelectPane();
       if (!param.point) return;
 
+      // Chế độ chọn điểm cắt Bar Replay đồng bộ tất cả khung
       if (replayModeRef.current === 'selecting') {
         const full = fullCandlesRef.current;
         if (full.length === 0) return;
 
-        let targetIdx = -1;
+        let chosenTime: number | null = null;
         if (param.time) {
-          const clickedTime = Number(param.time);
-          targetIdx = full.findIndex((c) => Number(c.time) === clickedTime);
-        }
-        if (targetIdx < 0) {
+          chosenTime = Number(param.time);
+        } else {
           const logical = chart.timeScale().coordinateToLogical(param.point.x);
           if (logical !== null) {
-            targetIdx = Math.max(0, Math.min(Math.round(logical), full.length - 1));
+            const idx = Math.max(0, Math.min(Math.round(logical), full.length - 1));
+            chosenTime = Number(full[idx].time);
           }
         }
-        if (targetIdx >= 0) {
-          startReplayAtIndex(targetIdx);
+        if (chosenTime !== null) {
+          onReplayCutSelected(chosenTime);
         }
         return;
       }
@@ -671,7 +686,9 @@ export default function ChartPane({
     resizeObserver.observe(chartContainerRef.current);
 
     return () => {
-      stopReplayTimer();
+      if (replayTimerRef.current !== null) {
+        window.clearInterval(replayTimerRef.current);
+      }
       resizeObserver.disconnect();
       pineSeriesListRef.current = [];
       chart.remove();
@@ -679,9 +696,6 @@ export default function ChartPane({
   }, [paneId]);
 
   useEffect(() => {
-    if (replayModeRef.current !== 'off') {
-      exitReplay();
-    }
     chartRef.current?.timeScale().applyOptions({
       secondsVisible: SECOND_TFS.has(timeframe),
     });
@@ -689,7 +703,9 @@ export default function ChartPane({
     fetchCandles(symbol, timeframe).then((newData) => {
       if (newData.length > 0 || SECOND_TFS.has(timeframe)) {
         syncSeriesData(newData);
-        chartRef.current?.timeScale().fitContent();
+        if (replayModeRef.current === 'off') {
+          chartRef.current?.timeScale().fitContent();
+        }
       }
     });
   }, [symbol, timeframe]);
@@ -720,7 +736,7 @@ export default function ChartPane({
     }
   }, [chartType]);
 
-  // Nhận Tick Real-time & cập nhật cả Pine Script lẫn Order Block
+  // Nhận Tick Real-time
   useEffect(() => {
     let ws: WebSocket | null = null;
     let reconnectTimer: number;
@@ -849,7 +865,7 @@ export default function ChartPane({
         className="pointer-events-none absolute top-0 bottom-0 left-0 w-[2px] bg-[#2962ff] z-20"
       >
         <div className="bg-[#2962ff] text-white text-[10px] font-semibold px-1.5 py-0.5 rounded-r whitespace-nowrap mt-10">
-          Jump to bar
+          Jump all TFs here
         </div>
       </div>
 
@@ -879,7 +895,7 @@ export default function ChartPane({
           )}
           {replayMode === 'active' && (
             <span className="text-[10px] bg-blue-100 text-[#2962ff] px-1.5 rounded font-semibold">
-              Replay ({replayProgress.current}/{replayProgress.total})
+              Replay Sync ({replayProgress.current}/{replayProgress.total})
             </span>
           )}
         </div>
@@ -942,12 +958,12 @@ export default function ChartPane({
 
       <div ref={chartContainerRef} className="w-full h-full" />
 
-      {/* Thanh điều khiển Bar Replay */}
-      {replayMode === 'active' && (
+      {/* Thanh điều khiển Bar Replay hiển thị trên khung nhỏ nhất (Driver) */}
+      {replayMode === 'active' && isReplayDriver && (
         <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 bg-white border border-[#e0e3eb] shadow-xl rounded-lg px-2.5 py-1 flex items-center gap-1.5 text-xs">
           <button
-            title="Chọn lại cây nến bắt đầu"
-            onClick={enterReplaySelectMode}
+            title="Chọn lại cây nến bắt đầu cho tất cả khung"
+            onClick={onReplaySelectRequest}
             className="flex items-center gap-1 px-1.5 py-1 rounded hover:bg-[#f0f3fa] text-[#131722] font-medium cursor-pointer"
           >
             <Scissors size={13} className="text-[#2962ff]" />
@@ -955,8 +971,8 @@ export default function ChartPane({
           </button>
 
           <button
-            title={isReplayPlaying ? 'Tạm dừng' : 'Tự động chạy'}
-            onClick={toggleReplayPlay}
+            title={isReplayPlaying ? 'Tạm dừng' : 'Tự động chạy đồng bộ tất cả khung'}
+            onClick={onReplayTogglePlay}
             className="p-1 rounded hover:bg-[#f0f3fa] text-[#131722] cursor-pointer"
           >
             {isReplayPlaying ? <Pause size={14} /> : <Play size={14} />}
@@ -964,7 +980,7 @@ export default function ChartPane({
 
           <button
             title="Tiến 1 nến"
-            onClick={stepReplayForward}
+            onClick={stepDriverForward}
             className="p-1 rounded hover:bg-[#f0f3fa] text-[#131722] cursor-pointer"
           >
             <SkipForward size={14} />
@@ -974,7 +990,7 @@ export default function ChartPane({
             {[1, 2, 5, 10].map((spd) => (
               <button
                 key={spd}
-                onClick={() => changeReplaySpeed(spd)}
+                onClick={() => onReplaySpeedChange(spd)}
                 className={`px-1 py-0.5 rounded font-mono text-[10px] cursor-pointer ${
                   replaySpeed === spd
                     ? 'bg-[#e3effd] text-[#2962ff] font-bold'
@@ -988,7 +1004,7 @@ export default function ChartPane({
 
           <button
             title="Thoát Replay"
-            onClick={exitReplay}
+            onClick={onReplayExit}
             className="p-1 rounded hover:bg-red-50 text-gray-500 hover:text-red-600 cursor-pointer"
           >
             <X size={14} />

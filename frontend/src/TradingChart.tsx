@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Crosshair,
   Slash,
@@ -39,7 +39,12 @@ import {
   X,
 } from 'lucide-react';
 import { type DrawingTool } from './DrawingPrimitive';
-import ChartPane, { SECOND_TFS, type ActivePineScript } from './ChartPane';
+import ChartPane, {
+  SECOND_TFS,
+  TF_SECONDS,
+  type ActivePineScript,
+  type ReplayMode,
+} from './ChartPane';
 import { PINE_TEMPLATES, compileAndRunPine } from './pineCompiler';
 
 const PINNED_TIMEFRAMES = [
@@ -88,7 +93,7 @@ export default function TradingChart() {
     { id: 'pane-1', symbol: 'XAUUSD', timeframe: '15m' },
     { id: 'pane-2', symbol: 'XAUUSD', timeframe: '1m' },
     { id: 'pane-3', symbol: 'XAUUSD', timeframe: '1h' },
-    { id: 'pane-4', symbol: 'XAUUSD', timeframe: '5s' },
+    { id: 'pane-4', symbol: 'XAUUSD', timeframe: '5m' },
   ]);
   const [activePaneIndex, setActivePaneIndex] = useState<number>(0);
 
@@ -100,6 +105,12 @@ export default function TradingChart() {
 
   // Chỉ báo SMC tích hợp sẵn
   const [showOrderBlocks, setShowOrderBlocks] = useState(false);
+
+  // State đồng bộ Bar Replay cho tất cả khung
+  const [replayMode, setReplayMode] = useState<ReplayMode>('off');
+  const [replayCurrentTime, setReplayCurrentTime] = useState<number | null>(null);
+  const [isReplayPlaying, setIsReplayPlaying] = useState<boolean>(false);
+  const [replaySpeed, setReplaySpeed] = useState<number>(1);
 
   // State cho Pine Editor mini
   const [showPineEditor, setShowPineEditor] = useState(false);
@@ -115,9 +126,43 @@ export default function TradingChart() {
   const [undoSignal, setUndoSignal] = useState(0);
   const [clearSignal, setClearSignal] = useState(0);
   const [screenshotSignal, setScreenshotSignal] = useState(0);
-  const [replayTriggerSignal, setReplayTriggerSignal] = useState(0);
 
   const activePane = panes[activePaneIndex] || panes[0];
+
+  // Tìm khung có chu kỳ nhỏ nhất đang hiển thị để làm đồng hồ chính (Driver) cho Bar Replay
+  const visiblePaneCount =
+    layout === '1' ? 1 : layout === '2v' || layout === '2h' ? 2 : layout === '3r' ? 3 : 4;
+
+  const replayDriverIndex = useMemo(() => {
+    let minIdx = 0;
+    let minSec = Infinity;
+    for (let i = 0; i < visiblePaneCount; i++) {
+      const sec = TF_SECONDS[panes[i].timeframe] || 900;
+      if (sec < minSec) {
+        minSec = sec;
+        minIdx = i;
+      }
+    }
+    return minIdx;
+  }, [panes, visiblePaneCount]);
+
+  const handleToggleReplayButton = () => {
+    if (replayMode === 'off') {
+      setActiveTool('cursor');
+      setIsReplayPlaying(false);
+      setReplayMode('selecting');
+    } else {
+      setIsReplayPlaying(false);
+      setReplayCurrentTime(null);
+      setReplayMode('off');
+    }
+  };
+
+  const handleReplayCutSelected = (timestamp: number) => {
+    setIsReplayPlaying(false);
+    setReplayCurrentTime(timestamp);
+    setReplayMode('active');
+  };
 
   const handleAddPineToChart = (codeToRun = pineCode) => {
     const testResult = compileAndRunPine(codeToRun, [
@@ -187,6 +232,9 @@ export default function TradingChart() {
         setShowChartTypeMenu(false);
         setShowLayoutMenu(false);
         setShowIndicatorsMenu(false);
+        if (replayMode === 'selecting') {
+          setReplayMode('off');
+        }
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         if (document.activeElement?.tagName !== 'TEXTAREA') {
@@ -196,7 +244,7 @@ export default function TradingChart() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
+  }, [replayMode]);
 
   const drawingTools = [
     { id: 'cursor' as DrawingTool, icon: Crosshair, title: 'Con trỏ' },
@@ -220,6 +268,52 @@ export default function TradingChart() {
     if (layout === '4') return <LayoutGrid size={15} />;
     return <Square size={15} />;
   };
+
+  const renderPane = (idx: number, showBorder: boolean) => (
+    <ChartPane
+      key={panes[idx].id}
+      paneId={panes[idx].id}
+      symbol={panes[idx].symbol}
+      timeframe={panes[idx].timeframe}
+      chartType={chartType}
+      isActive={layout === '1' ? true : activePaneIndex === idx}
+      showBorder={showBorder}
+      activeTool={activeTool}
+      magnetEnabled={magnetEnabled}
+      drawingsVisible={drawingsVisible}
+      syncCrosshair={layout === '1' ? false : syncCrosshair}
+      syncedTime={layout === '1' ? null : syncedTime}
+      pineScripts={pineScripts}
+      showOrderBlocks={showOrderBlocks}
+      replayMode={replayMode}
+      replayCurrentTime={replayCurrentTime}
+      isReplayDriver={idx === replayDriverIndex}
+      isReplayPlaying={isReplayPlaying}
+      replaySpeed={replaySpeed}
+      onReplayCutSelected={handleReplayCutSelected}
+      onReplayTimeAdvance={setReplayCurrentTime}
+      onReplayTogglePlay={() => setIsReplayPlaying((v) => !v)}
+      onReplaySpeedChange={setReplaySpeed}
+      onReplaySelectRequest={() => {
+        setIsReplayPlaying(false);
+        setReplayMode('selecting');
+      }}
+      onReplayExit={() => {
+        setIsReplayPlaying(false);
+        setReplayCurrentTime(null);
+        setReplayMode('off');
+      }}
+      undoSignal={undoSignal}
+      clearSignal={clearSignal}
+      screenshotSignal={screenshotSignal}
+      onSelectPane={() => setActivePaneIndex(idx)}
+      onToolUsed={() => setActiveTool('cursor')}
+      onCrosshairTimeChange={setSyncedTime}
+      onWsStatusChange={idx === 0 ? setWsConnected : undefined}
+      onTogglePineScript={handleTogglePineScript}
+      onRemovePineScript={handleRemovePineScript}
+    />
+  );
 
   return (
     <div className="flex flex-col h-screen w-screen bg-white text-[#131722] select-none overflow-hidden">
@@ -452,8 +546,12 @@ export default function TradingChart() {
 
         {/* Replay */}
         <button
-          onClick={() => setReplayTriggerSignal((n) => n + 1)}
-          className="flex items-center gap-1 px-2 py-1 hover:bg-[#f0f3fa] rounded cursor-pointer text-[#131722]"
+          onClick={handleToggleReplayButton}
+          className={`flex items-center gap-1 px-2 py-1 rounded cursor-pointer ${
+            replayMode !== 'off'
+              ? 'bg-[#e3effd] text-[#2962ff] font-semibold'
+              : 'hover:bg-[#f0f3fa] text-[#131722]'
+          }`}
         >
           <Rewind size={15} />
           <span>Replay</span>
@@ -478,6 +576,11 @@ export default function TradingChart() {
 
         {/* RIGHT CLUSTER */}
         <div className="ml-auto flex items-center gap-1">
+          {replayMode === 'selecting' && (
+            <span className="text-[11px] text-[#2962ff] bg-[#e3effd] px-2 py-0.5 rounded font-medium">
+              Click chọn nến cắt cho tất cả khung
+            </span>
+          )}
           {magnetEnabled && (
             <span className="text-[11px] text-amber-700 bg-amber-50 px-2 py-0.5 rounded font-medium">
               Magnet
@@ -695,189 +798,30 @@ export default function TradingChart() {
         {/* CENTER COLUMN: CHART GRID + PINE EDITOR PANEL */}
         <div className="flex flex-col flex-1 h-full overflow-hidden">
           <main className="flex-1 overflow-hidden bg-[#f0f3fa]">
-            {layout === '1' && (
-              <ChartPane
-                paneId={panes[0].id}
-                symbol={panes[0].symbol}
-                timeframe={panes[0].timeframe}
-                chartType={chartType}
-                isActive={true}
-                showBorder={false}
-                activeTool={activeTool}
-                magnetEnabled={magnetEnabled}
-                drawingsVisible={drawingsVisible}
-                syncCrosshair={false}
-                syncedTime={null}
-                pineScripts={pineScripts}
-                showOrderBlocks={showOrderBlocks}
-                undoSignal={undoSignal}
-                clearSignal={clearSignal}
-                screenshotSignal={screenshotSignal}
-                replayTriggerSignal={replayTriggerSignal}
-                onSelectPane={() => setActivePaneIndex(0)}
-                onToolUsed={() => setActiveTool('cursor')}
-                onCrosshairTimeChange={setSyncedTime}
-                onWsStatusChange={setWsConnected}
-                onTogglePineScript={handleTogglePineScript}
-                onRemovePineScript={handleRemovePineScript}
-              />
-            )}
+            {layout === '1' && renderPane(0, false)}
 
             {layout === '2v' && (
               <div className="grid grid-cols-2 w-full h-full">
-                {[0, 1].map((idx) => (
-                  <ChartPane
-                    key={panes[idx].id}
-                    paneId={panes[idx].id}
-                    symbol={panes[idx].symbol}
-                    timeframe={panes[idx].timeframe}
-                    chartType={chartType}
-                    isActive={activePaneIndex === idx}
-                    showBorder={true}
-                    activeTool={activeTool}
-                    magnetEnabled={magnetEnabled}
-                    drawingsVisible={drawingsVisible}
-                    syncCrosshair={syncCrosshair}
-                    syncedTime={syncedTime}
-                    pineScripts={pineScripts}
-                    showOrderBlocks={showOrderBlocks}
-                    undoSignal={undoSignal}
-                    clearSignal={clearSignal}
-                    screenshotSignal={screenshotSignal}
-                    replayTriggerSignal={replayTriggerSignal}
-                    onSelectPane={() => setActivePaneIndex(idx)}
-                    onToolUsed={() => setActiveTool('cursor')}
-                    onCrosshairTimeChange={setSyncedTime}
-                    onWsStatusChange={idx === 0 ? setWsConnected : undefined}
-                    onTogglePineScript={handleTogglePineScript}
-                    onRemovePineScript={handleRemovePineScript}
-                  />
-                ))}
+                {[0, 1].map((idx) => renderPane(idx, true))}
               </div>
             )}
 
             {layout === '2h' && (
               <div className="grid grid-rows-2 w-full h-full">
-                {[0, 1].map((idx) => (
-                  <ChartPane
-                    key={panes[idx].id}
-                    paneId={panes[idx].id}
-                    symbol={panes[idx].symbol}
-                    timeframe={panes[idx].timeframe}
-                    chartType={chartType}
-                    isActive={activePaneIndex === idx}
-                    showBorder={true}
-                    activeTool={activeTool}
-                    magnetEnabled={magnetEnabled}
-                    drawingsVisible={drawingsVisible}
-                    syncCrosshair={syncCrosshair}
-                    syncedTime={syncedTime}
-                    pineScripts={pineScripts}
-                    showOrderBlocks={showOrderBlocks}
-                    undoSignal={undoSignal}
-                    clearSignal={clearSignal}
-                    screenshotSignal={screenshotSignal}
-                    replayTriggerSignal={replayTriggerSignal}
-                    onSelectPane={() => setActivePaneIndex(idx)}
-                    onToolUsed={() => setActiveTool('cursor')}
-                    onCrosshairTimeChange={setSyncedTime}
-                    onWsStatusChange={idx === 0 ? setWsConnected : undefined}
-                    onTogglePineScript={handleTogglePineScript}
-                    onRemovePineScript={handleRemovePineScript}
-                  />
-                ))}
+                {[0, 1].map((idx) => renderPane(idx, true))}
               </div>
             )}
 
             {layout === '3r' && (
               <div className="grid grid-cols-2 grid-rows-2 w-full h-full">
-                <div className="row-span-2 w-full h-full">
-                  <ChartPane
-                    paneId={panes[0].id}
-                    symbol={panes[0].symbol}
-                    timeframe={panes[0].timeframe}
-                    chartType={chartType}
-                    isActive={activePaneIndex === 0}
-                    showBorder={true}
-                    activeTool={activeTool}
-                    magnetEnabled={magnetEnabled}
-                    drawingsVisible={drawingsVisible}
-                    syncCrosshair={syncCrosshair}
-                    syncedTime={syncedTime}
-                    pineScripts={pineScripts}
-                    showOrderBlocks={showOrderBlocks}
-                    undoSignal={undoSignal}
-                    clearSignal={clearSignal}
-                    screenshotSignal={screenshotSignal}
-                    replayTriggerSignal={replayTriggerSignal}
-                    onSelectPane={() => setActivePaneIndex(0)}
-                    onToolUsed={() => setActiveTool('cursor')}
-                    onCrosshairTimeChange={setSyncedTime}
-                    onWsStatusChange={setWsConnected}
-                    onTogglePineScript={handleTogglePineScript}
-                    onRemovePineScript={handleRemovePineScript}
-                  />
-                </div>
-                {[1, 2].map((idx) => (
-                  <ChartPane
-                    key={panes[idx].id}
-                    paneId={panes[idx].id}
-                    symbol={panes[idx].symbol}
-                    timeframe={panes[idx].timeframe}
-                    chartType={chartType}
-                    isActive={activePaneIndex === idx}
-                    showBorder={true}
-                    activeTool={activeTool}
-                    magnetEnabled={magnetEnabled}
-                    drawingsVisible={drawingsVisible}
-                    syncCrosshair={syncCrosshair}
-                    syncedTime={syncedTime}
-                    pineScripts={pineScripts}
-                    showOrderBlocks={showOrderBlocks}
-                    undoSignal={undoSignal}
-                    clearSignal={clearSignal}
-                    screenshotSignal={screenshotSignal}
-                    replayTriggerSignal={replayTriggerSignal}
-                    onSelectPane={() => setActivePaneIndex(idx)}
-                    onToolUsed={() => setActiveTool('cursor')}
-                    onCrosshairTimeChange={setSyncedTime}
-                    onTogglePineScript={handleTogglePineScript}
-                    onRemovePineScript={handleRemovePineScript}
-                  />
-                ))}
+                <div className="row-span-2 w-full h-full">{renderPane(0, true)}</div>
+                {[1, 2].map((idx) => renderPane(idx, true))}
               </div>
             )}
 
             {layout === '4' && (
               <div className="grid grid-cols-2 grid-rows-2 w-full h-full">
-                {[0, 1, 2, 3].map((idx) => (
-                  <ChartPane
-                    key={panes[idx].id}
-                    paneId={panes[idx].id}
-                    symbol={panes[idx].symbol}
-                    timeframe={panes[idx].timeframe}
-                    chartType={chartType}
-                    isActive={activePaneIndex === idx}
-                    showBorder={true}
-                    activeTool={activeTool}
-                    magnetEnabled={magnetEnabled}
-                    drawingsVisible={drawingsVisible}
-                    syncCrosshair={syncCrosshair}
-                    syncedTime={syncedTime}
-                    pineScripts={pineScripts}
-                    showOrderBlocks={showOrderBlocks}
-                    undoSignal={undoSignal}
-                    clearSignal={clearSignal}
-                    screenshotSignal={screenshotSignal}
-                    replayTriggerSignal={replayTriggerSignal}
-                    onSelectPane={() => setActivePaneIndex(idx)}
-                    onToolUsed={() => setActiveTool('cursor')}
-                    onCrosshairTimeChange={setSyncedTime}
-                    onWsStatusChange={idx === 0 ? setWsConnected : undefined}
-                    onTogglePineScript={handleTogglePineScript}
-                    onRemovePineScript={handleRemovePineScript}
-                  />
-                ))}
+                {[0, 1, 2, 3].map((idx) => renderPane(idx, true))}
               </div>
             )}
           </main>
