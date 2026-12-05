@@ -32,6 +32,7 @@ import {
   type CandleWithVolume,
 } from './VsaVolumeIndicator';
 import { AsianRangePrimitive } from './AsianRangeIndicator';
+import { SfpPrimitive } from './SfpIndicator';
 
 export const TF_SECONDS: Record<string, number> = {
   '5s': 5,
@@ -82,6 +83,7 @@ export interface ChartPaneProps {
   showBollingerBands: boolean;
   showVsaVolume: boolean;
   showAsianRange: boolean;
+  showSfp: boolean;
   replayMode: ReplayMode;
   replayCurrentTime: number | null;
   isReplayDriver: boolean;
@@ -153,6 +155,7 @@ export default function ChartPane({
   showBollingerBands,
   showVsaVolume,
   showAsianRange,
+  showSfp,
   replayMode,
   replayCurrentTime,
   isReplayDriver,
@@ -183,6 +186,7 @@ export default function ChartPane({
   const drawingPrimitiveRef = useRef<ChartDrawingPrimitive | null>(null);
   const obPrimitiveRef = useRef<LuxOrderBlockPrimitive | null>(null);
   const asianRangePrimitiveRef = useRef<AsianRangePrimitive | null>(null);
+  const sfpPrimitiveRef = useRef<SfpPrimitive | null>(null);
   const bbManagerRef = useRef<DualBollingerBandsManager | null>(null);
 
   const fullCandlesRef = useRef<CandleWithVolume[]>([]);
@@ -241,6 +245,10 @@ export default function ChartPane({
   useEffect(() => {
     asianRangePrimitiveRef.current?.setEnabled(showAsianRange);
   }, [showAsianRange]);
+
+  useEffect(() => {
+    sfpPrimitiveRef.current?.setEnabled(showSfp);
+  }, [showSfp]);
 
   useEffect(() => {
     bbManagerRef.current?.setEnabled(showBollingerBands, candlesDataRef.current);
@@ -365,6 +373,7 @@ export default function ChartPane({
 
     bbManagerRef.current?.update(visibleData);
     asianRangePrimitiveRef.current?.getParam()?.requestUpdate();
+    sfpPrimitiveRef.current?.getParam()?.requestUpdate();
 
     if (visibleData.length > 0) {
       const last = visibleData[visibleData.length - 1];
@@ -552,6 +561,12 @@ export default function ChartPane({
     asianRangePrimitive.setEnabled(showAsianRange);
     candleSeries.attachPrimitive(asianRangePrimitive);
     asianRangePrimitiveRef.current = asianRangePrimitive;
+
+    // Gắn SFP (Swing Failure Pattern) Primitive
+    const sfpPrimitive = new SfpPrimitive(() => candlesDataRef.current);
+    sfpPrimitive.setEnabled(showSfp);
+    candleSeries.attachPrimitive(sfpPrimitive);
+    sfpPrimitiveRef.current = sfpPrimitive;
 
     // Gắn LuxAlgo Order Block Primitive
     const obPrimitive = new LuxOrderBlockPrimitive(() => candlesDataRef.current);
@@ -861,6 +876,7 @@ export default function ChartPane({
               lineSeriesRef.current?.update({ time: candleTime, value: close });
               bbManagerRef.current?.update(candlesDataRef.current);
               asianRangePrimitiveRef.current?.getParam()?.requestUpdate();
+              sfpPrimitiveRef.current?.getParam()?.requestUpdate();
               setOhlc({ o: updated.open, h: updated.high, l: updated.low, c: updated.close });
               if (pineScriptsRef.current.some((s) => s.visible)) {
                 recomputePineIndicators();
@@ -949,6 +965,11 @@ export default function ChartPane({
           {SECOND_TFS.has(timeframe) && (
             <span className="text-[10px] bg-amber-100 text-amber-800 px-1.5 rounded font-medium">
               Seconds
+            </span>
+          )}
+          {showSfp && (
+            <span className="text-[10px] bg-slate-200 text-slate-800 px-1.5 rounded font-semibold">
+              SFP (5)
             </span>
           )}
           {showAsianRange && (
