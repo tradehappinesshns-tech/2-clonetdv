@@ -31,6 +31,7 @@ import {
   DEFAULT_VSA_CONFIG,
   type CandleWithVolume,
 } from './VsaVolumeIndicator';
+import { AsianRangePrimitive } from './AsianRangeIndicator';
 
 export const TF_SECONDS: Record<string, number> = {
   '5s': 5,
@@ -80,6 +81,7 @@ export interface ChartPaneProps {
   showOrderBlocks: boolean;
   showBollingerBands: boolean;
   showVsaVolume: boolean;
+  showAsianRange: boolean;
   replayMode: ReplayMode;
   replayCurrentTime: number | null;
   isReplayDriver: boolean;
@@ -150,6 +152,7 @@ export default function ChartPane({
   showOrderBlocks,
   showBollingerBands,
   showVsaVolume,
+  showAsianRange,
   replayMode,
   replayCurrentTime,
   isReplayDriver,
@@ -179,6 +182,7 @@ export default function ChartPane({
   const pineSeriesListRef = useRef<ISeriesApi<'Line'>[]>([]);
   const drawingPrimitiveRef = useRef<ChartDrawingPrimitive | null>(null);
   const obPrimitiveRef = useRef<LuxOrderBlockPrimitive | null>(null);
+  const asianRangePrimitiveRef = useRef<AsianRangePrimitive | null>(null);
   const bbManagerRef = useRef<DualBollingerBandsManager | null>(null);
 
   const fullCandlesRef = useRef<CandleWithVolume[]>([]);
@@ -233,6 +237,10 @@ export default function ChartPane({
   useEffect(() => {
     obPrimitiveRef.current?.setOptions(showOrderBlocks, 5);
   }, [showOrderBlocks]);
+
+  useEffect(() => {
+    asianRangePrimitiveRef.current?.setEnabled(showAsianRange);
+  }, [showAsianRange]);
 
   useEffect(() => {
     bbManagerRef.current?.setEnabled(showBollingerBands, candlesDataRef.current);
@@ -356,6 +364,7 @@ export default function ChartPane({
     );
 
     bbManagerRef.current?.update(visibleData);
+    asianRangePrimitiveRef.current?.getParam()?.requestUpdate();
 
     if (visibleData.length > 0) {
       const last = visibleData[visibleData.length - 1];
@@ -476,7 +485,7 @@ export default function ChartPane({
         high: Number(c.high),
         low: Number(c.low),
         close: Number(c.close),
-        volume: Number(c.volume ?? c.tick_volume ?? 0),
+        volume: Number(c.volume ?? c.tick_volume ?? c.real_volume ?? c.v ?? 0),
       }));
     } catch {
       return [];
@@ -537,6 +546,12 @@ export default function ChartPane({
       offset2: 0,
     });
     bbManagerRef.current = bbManager;
+
+    // Gắn Asian / London / NY Session Range Primitive
+    const asianRangePrimitive = new AsianRangePrimitive(() => candlesDataRef.current);
+    asianRangePrimitive.setEnabled(showAsianRange);
+    candleSeries.attachPrimitive(asianRangePrimitive);
+    asianRangePrimitiveRef.current = asianRangePrimitive;
 
     // Gắn LuxAlgo Order Block Primitive
     const obPrimitive = new LuxOrderBlockPrimitive(() => candlesDataRef.current);
@@ -845,6 +860,7 @@ export default function ChartPane({
               candleSeriesRef.current.update(styledList[styledList.length - 1]);
               lineSeriesRef.current?.update({ time: candleTime, value: close });
               bbManagerRef.current?.update(candlesDataRef.current);
+              asianRangePrimitiveRef.current?.getParam()?.requestUpdate();
               setOhlc({ o: updated.open, h: updated.high, l: updated.low, c: updated.close });
               if (pineScriptsRef.current.some((s) => s.visible)) {
                 recomputePineIndicators();
@@ -933,6 +949,11 @@ export default function ChartPane({
           {SECOND_TFS.has(timeframe) && (
             <span className="text-[10px] bg-amber-100 text-amber-800 px-1.5 rounded font-medium">
               Seconds
+            </span>
+          )}
+          {showAsianRange && (
+            <span className="text-[10px] bg-indigo-100 text-indigo-800 px-1.5 rounded font-semibold">
+              Asian / LDN / NY
             </span>
           )}
           {showVsaVolume && (
