@@ -8,6 +8,7 @@ import {
   type IChartApi,
   type ISeriesApi,
   type CandlestickData,
+  type LineWidth,
   type Time,
 } from 'lightweight-charts';
 import {
@@ -22,6 +23,7 @@ import {
   type DrawingTool,
   type ChartPoint,
 } from './DrawingPrimitive';
+import { compileAndRunPine } from './pineCompiler';
 
 export const TF_SECONDS: Record<string, number> = {
   '5s': 5,
@@ -48,6 +50,13 @@ const WS_URL = 'ws://localhost:3001';
 
 export type ReplayMode = 'off' | 'selecting' | 'active';
 
+export interface ActivePineScript {
+  id: string;
+  name: string;
+  code: string;
+  visible: boolean;
+}
+
 export interface ChartPaneProps {
   paneId: string;
   symbol: string;
@@ -60,6 +69,7 @@ export interface ChartPaneProps {
   drawingsVisible: boolean;
   syncCrosshair: boolean;
   syncedTime: number | null;
+  pineScripts: ActivePineScript[];
   undoSignal: number;
   clearSignal: number;
   screenshotSignal: number;
@@ -68,6 +78,8 @@ export interface ChartPaneProps {
   onToolUsed: () => void;
   onCrosshairTimeChange: (time: number | null) => void;
   onWsStatusChange?: (connected: boolean) => void;
+  onTogglePineScript: (id: string) => void;
+  onRemovePineScript: (id: string) => void;
 }
 
 function snapPriceToCandle(
@@ -114,6 +126,7 @@ export default function ChartPane({
   drawingsVisible,
   syncCrosshair,
   syncedTime,
+  pineScripts,
   undoSignal,
   clearSignal,
   screenshotSignal,
@@ -122,11 +135,14 @@ export default function ChartPane({
   onToolUsed,
   onCrosshairTimeChange,
   onWsStatusChange,
+  onTogglePineScript,
+  onRemovePineScript,
 }: ChartPaneProps) {
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const lineSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
+  const pineSeriesListRef = useRef<ISeriesApi<'Line'>[]>([]);
   const drawingPrimitiveRef = useRef<ChartDrawingPrimitive | null>(null);
 
   const fullCandlesRef = useRef<CandlestickData<Time>[]>([]);
@@ -139,6 +155,7 @@ export default function ChartPane({
   const activeToolRef = useRef<DrawingTool>(activeTool);
   const magnetRef = useRef(magnetEnabled);
   const firstPointRef = useRef<ChartPoint | null>(null);
+  const pineScriptsRef = useRef<ActivePineScript[]>(pineScripts);
 
   // Replay refs
   const replayModeRef = useRef<ReplayMode>('off');
@@ -179,7 +196,47 @@ export default function ChartPane({
     drawingPrimitiveRef.current?.setVisibility(drawingsVisible);
   }, [drawingsVisible]);
 
-  // Lắng nghe lệnh Undo / Clear / Screenshot / Replay từ Topbar nếu pane này đang được chọn
+  // Hàm tính toán & vẽ lại toàn bộ Pine Script đang bật lên chart
+  const recomputePineIndicators = (scripts = pineScriptsRef.current) => {
+    const chart = chartRef.current;
+    if (!chart) return;
+
+    // Xóa các series cũ
+    for (const s of pineSeriesListRef.current) {
+      try {
+        chart.removeSeries(s);
+      } catch {
+        // ignore
+      }
+    }
+    pineSeriesListRef.current = [];
+
+    const visibleCandles = candlesDataRef.current;
+    if (visibleCandles.length === 0) return;
+
+    for (const script of scripts) {
+      if (!script.visible) continue;
+      const result = compileAndRunPine(script.code, visibleCandles);
+      if (result.error) continue;
+
+      for (const plot of result.plots) {
+        const series = chart.addSeries(LineSeries, {
+          color: plot.color,
+          lineWidth: (Math.min(4, Math.max(1, plot.lineWidth)) as LineWidth),
+          priceLineVisible: false,
+          lastValueVisible: true,
+        });
+        series.setData(plot.data);
+        pineSeriesListRef.current.push(series);
+      }
+    }
+  };
+
+  useEffect(() => {
+    pineScriptsRef.current = pineScripts;
+    recomputePineIndicators(pineScripts);
+  }, [pineScripts]);
+
   useEffect(() => {
     if (undoSignal > 0 && isActiveRef.current) {
       drawingPrimitiveRef.current?.undoLast();
@@ -212,7 +269,7 @@ export default function ChartPane({
     }
   }, [replayTriggerSignal]);
 
-  // Đồng bộ đường gióng thời gian từ khung khác sang khung này
+  // Đồng bộ đường gióng thời gian giữa các khung
   useEffect(() => {
     if (!syncLineRef.current || !chartRef.current) return;
     if (!syncCrosshair || isActive || syncedTime === null) {
@@ -257,6 +314,7 @@ export default function ChartPane({
     } else {
       setOhlc(null);
     }
+    recomputePineIndicators();
   };
 
   const syncSeriesData = (data: CandlestickData<Time>[]) => {
@@ -311,6 +369,7 @@ export default function ChartPane({
     candleSeriesRef.current?.update(nextCandle);
     lineSeriesRef.current?.update({ time: nextCandle.time, value: nextCandle.close });
     setOhlc({ o: nextCandle.open, h: nextCandle.high, l: nextCandle.low, c: nextCandle.close });
+    recomputePineIndicators();
   };
 
   const toggleReplayPlay = () => {
@@ -369,7 +428,6 @@ export default function ChartPane({
     }
   };
 
-  // Khởi tạo Chart cho từng Pane
   useEffect(() => {
     if (!chartContainerRef.current) return;
 
@@ -603,11 +661,11 @@ export default function ChartPane({
     return () => {
       stopReplayTimer();
       resizeObserver.disconnect();
+      pineSeriesListRef.current = [];
       chart.remove();
     };
   }, [paneId]);
 
-  // Tải lại dữ liệu mỗi khi symbol hoặc timeframe của riêng pane này thay đổi
   useEffect(() => {
     if (replayModeRef.current !== 'off') {
       exitReplay();
@@ -624,7 +682,6 @@ export default function ChartPane({
     });
   }, [symbol, timeframe]);
 
-  // Đổi kiểu nến
   useEffect(() => {
     if (!candleSeriesRef.current || !lineSeriesRef.current) return;
     if (chartType === 'line') {
@@ -651,7 +708,7 @@ export default function ChartPane({
     }
   }, [chartType]);
 
-  // Nhận Tick Real-time độc lập cho khung thời gian của Pane này
+  // Nhận Tick Real-time & cập nhật cả Pine Script
   useEffect(() => {
     let ws: WebSocket | null = null;
     let reconnectTimer: number;
@@ -694,7 +751,6 @@ export default function ChartPane({
           if (lastCandle && Number(lastCandle.time) === Number(candleTime)) {
             const updated: CandlestickData<Time> = {
               ...lastCandle,
-              // Luôn giữ nguyên giá mở cửa (open) ban đầu của cây nến khung lớn
               open: lastCandle.open,
               high: Math.max(lastCandle.high, high),
               low: Math.min(lastCandle.low, low),
@@ -707,6 +763,9 @@ export default function ChartPane({
               candleSeriesRef.current.update(updated);
               lineSeriesRef.current?.update({ time: candleTime, value: close });
               setOhlc({ o: updated.open, h: updated.high, l: updated.low, c: updated.close });
+              if (pineScriptsRef.current.some((s) => s.visible)) {
+                recomputePineIndicators();
+              }
             }
           } else if (!lastCandle || Number(candleTime) > Number(lastCandle.time)) {
             const newCandle: CandlestickData<Time> = {
@@ -723,9 +782,11 @@ export default function ChartPane({
               candleSeriesRef.current.update(newCandle);
               lineSeriesRef.current?.update({ time: candleTime, value: close });
               setOhlc({ o: open, h: high, l: low, c: close });
+              if (pineScriptsRef.current.some((s) => s.visible)) {
+                recomputePineIndicators();
+              }
             }
 
-            // Đồng bộ lại lịch sử từ MT5 sau 1 giây để khớp 100% giá Open/Close chuyển phiên
             if (!isSecondTf) {
               setTimeout(() => {
                 fetchCandles(symbolRef.current, timeframeRef.current).then((fresh) => {
@@ -780,9 +841,9 @@ export default function ChartPane({
         </div>
       </div>
 
-      {/* Header OHLC góc trái từng khung */}
-      <div className="absolute top-2.5 left-3 z-10 pointer-events-none flex flex-col gap-0.5">
-        <div className="flex items-center gap-1.5 text-xs">
+      {/* Header OHLC + Danh sách chỉ báo Pine Script đang chạy */}
+      <div className="absolute top-2.5 left-3 z-10 flex flex-col gap-0.5">
+        <div className="pointer-events-none flex items-center gap-1.5 text-xs">
           <span className="font-semibold text-[#131722]">
             {symbol === 'XAUUSD' ? 'Gold Spot / U.S. Dollar' : symbol}
           </span>
@@ -805,14 +866,61 @@ export default function ChartPane({
             </span>
           )}
         </div>
+
         {ohlc && (
-          <div className="flex items-center gap-2 text-[11px] font-mono">
+          <div className="pointer-events-none flex items-center gap-2 text-[11px] font-mono">
             <span>O <b className="text-[#089981]">{ohlc.o}</b></span>
             <span>H <b className="text-[#089981]">{ohlc.h}</b></span>
             <span>L <b className="text-[#089981]">{ohlc.l}</b></span>
             <span>C <b className="text-[#089981]">{ohlc.c}</b></span>
           </div>
         )}
+
+        {/* Legend các chỉ báo Pine Script (Ẩn/Hiện hoặc Xóa) */}
+        {pineScripts.length > 0 && (
+          <div className="flex flex-col gap-0.5 mt-0.5">
+            {pineScripts.map((script) => (
+              <div
+                key={script.id}
+                className="inline-flex items-center gap-1.5 bg-white/90 border border-[#e0e3eb] rounded px-1.5 py-0.5 text-[11px] w-fit shadow-xs"
+              >
+                <span className={`font-medium ${script.visible ? 'text-[#131722]' : 'text-gray-400 line-through'}`}>
+                  {script.name}
+                </span>
+                <button
+                  title={script.visible ? 'Ẩn chỉ báo' : 'Hiện chỉ báo'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onTogglePineScript(script.id);
+                  }}
+                  className="text-gray-500 hover:text-[#2962ff] cursor-pointer px-0.5"
+                >
+                  {script.visible ? '👁' : '🚫'}
+                </button>
+                <button
+                  title="Xóa chỉ báo"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRemovePineScript(script.id);
+                  }}
+                  className="text-gray-400 hover:text-red-500 cursor-pointer px-0.5"
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Logo cá nhân thay thế icon TV */}
+      <div className="pointer-events-none absolute bottom-8 left-3 z-10 flex items-center gap-1.5 opacity-60">
+        <div className="w-5 h-5 rounded bg-[#131722] text-white font-black text-[10px] flex items-center justify-center tracking-tighter">
+          IS
+        </div>
+        <span className="text-[11px] font-bold tracking-wider text-[#131722]">
+          ISAN PRO
+        </span>
       </div>
 
       <div ref={chartContainerRef} className="w-full h-full" />
