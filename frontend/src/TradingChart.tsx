@@ -98,6 +98,9 @@ export default function TradingChart() {
   const [showChartTypeMenu, setShowChartTypeMenu] = useState(false);
   const [showIndicatorsMenu, setShowIndicatorsMenu] = useState(false);
 
+  // Chỉ báo SMC tích hợp sẵn
+  const [showOrderBlocks, setShowOrderBlocks] = useState(false);
+
   // State cho Pine Editor mini
   const [showPineEditor, setShowPineEditor] = useState(false);
   const [pineCode, setPineCode] = useState<string>(PINE_TEMPLATES[0].code);
@@ -186,7 +189,6 @@ export default function TradingChart() {
         setShowIndicatorsMenu(false);
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        // Không undo hình vẽ khi đang gõ trong ô textarea Pine Editor
         if (document.activeElement?.tagName !== 'TEXTAREA') {
           setUndoSignal((n) => n + 1);
         }
@@ -371,7 +373,9 @@ export default function TradingChart() {
         <div className="relative">
           <button
             onClick={() => setShowIndicatorsMenu((v) => !v)}
-            className="flex items-center gap-1 px-2 py-1 hover:bg-[#f0f3fa] rounded cursor-pointer"
+            className={`flex items-center gap-1 px-2 py-1 rounded cursor-pointer ${
+              showOrderBlocks ? 'bg-[#e3effd] text-[#2962ff] font-medium' : 'hover:bg-[#f0f3fa]'
+            }`}
           >
             <SlidersHorizontal size={15} />
             <span>Indicators</span>
@@ -379,7 +383,31 @@ export default function TradingChart() {
           </button>
 
           {showIndicatorsMenu && (
-            <div className="absolute top-8 left-0 w-56 bg-white border border-[#e0e3eb] rounded-md shadow-xl py-1.5 z-50 text-xs">
+            <div className="absolute top-8 left-0 w-64 bg-white border border-[#e0e3eb] rounded-md shadow-xl py-1.5 z-50 text-xs">
+              <div className="px-3 py-1 text-[10px] font-semibold text-gray-400 tracking-wider">
+                SMART MONEY CONCEPTS (SMC)
+              </div>
+              <button
+                onClick={() => {
+                  setShowOrderBlocks((v) => !v);
+                  setShowIndicatorsMenu(false);
+                }}
+                className="w-full text-left px-3 py-1.5 hover:bg-[#f0f3fa] flex items-center justify-between font-medium"
+              >
+                <span>Order Block Detector [LuxAlgo]</span>
+                <span
+                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                    showOrderBlocks
+                      ? 'bg-emerald-100 text-emerald-700'
+                      : 'bg-gray-100 text-gray-500'
+                  }`}
+                >
+                  {showOrderBlocks ? 'BẬT' : 'TẮT'}
+                </span>
+              </button>
+
+              <div className="border-t border-[#e0e3eb] my-1" />
+
               <div className="px-3 py-1 text-[10px] font-semibold text-gray-400 tracking-wider">
                 MẪU PINE SCRIPT CÓ SẴN
               </div>
@@ -397,7 +425,9 @@ export default function TradingChart() {
                   <span className="text-[10px] text-[#2962ff] font-medium">+ Thêm</span>
                 </button>
               ))}
+
               <div className="border-t border-[#e0e3eb] my-1" />
+
               <button
                 onClick={() => {
                   setShowPineEditor(true);
@@ -679,6 +709,7 @@ export default function TradingChart() {
                 syncCrosshair={false}
                 syncedTime={null}
                 pineScripts={pineScripts}
+                showOrderBlocks={showOrderBlocks}
                 undoSignal={undoSignal}
                 clearSignal={clearSignal}
                 screenshotSignal={screenshotSignal}
@@ -709,6 +740,7 @@ export default function TradingChart() {
                     syncCrosshair={syncCrosshair}
                     syncedTime={syncedTime}
                     pineScripts={pineScripts}
+                    showOrderBlocks={showOrderBlocks}
                     undoSignal={undoSignal}
                     clearSignal={clearSignal}
                     screenshotSignal={screenshotSignal}
@@ -741,6 +773,7 @@ export default function TradingChart() {
                     syncCrosshair={syncCrosshair}
                     syncedTime={syncedTime}
                     pineScripts={pineScripts}
+                    showOrderBlocks={showOrderBlocks}
                     undoSignal={undoSignal}
                     clearSignal={clearSignal}
                     screenshotSignal={screenshotSignal}
@@ -772,6 +805,7 @@ export default function TradingChart() {
                     syncCrosshair={syncCrosshair}
                     syncedTime={syncedTime}
                     pineScripts={pineScripts}
+                    showOrderBlocks={showOrderBlocks}
                     undoSignal={undoSignal}
                     clearSignal={clearSignal}
                     screenshotSignal={screenshotSignal}
@@ -799,6 +833,7 @@ export default function TradingChart() {
                     syncCrosshair={syncCrosshair}
                     syncedTime={syncedTime}
                     pineScripts={pineScripts}
+                    showOrderBlocks={showOrderBlocks}
                     undoSignal={undoSignal}
                     clearSignal={clearSignal}
                     screenshotSignal={screenshotSignal}
@@ -830,6 +865,7 @@ export default function TradingChart() {
                     syncCrosshair={syncCrosshair}
                     syncedTime={syncedTime}
                     pineScripts={pineScripts}
+                    showOrderBlocks={showOrderBlocks}
                     undoSignal={undoSignal}
                     clearSignal={clearSignal}
                     screenshotSignal={screenshotSignal}
@@ -918,7 +954,6 @@ export default function TradingChart() {
 
           <div className="h-3.5 w-[1px] bg-[#e0e3eb]" />
 
-          {/* Nút bật/tắt Pine Editor ở thanh đáy giống TradingView */}
           <button
             onClick={() => setShowPineEditor((v) => !v)}
             className={`flex items-center gap-1 font-semibold cursor-pointer ${

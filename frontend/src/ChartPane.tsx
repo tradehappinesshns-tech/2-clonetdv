@@ -24,6 +24,7 @@ import {
   type ChartPoint,
 } from './DrawingPrimitive';
 import { compileAndRunPine } from './pineCompiler';
+import { LuxOrderBlockPrimitive } from './OrderBlockIndicator';
 
 export const TF_SECONDS: Record<string, number> = {
   '5s': 5,
@@ -70,6 +71,7 @@ export interface ChartPaneProps {
   syncCrosshair: boolean;
   syncedTime: number | null;
   pineScripts: ActivePineScript[];
+  showOrderBlocks: boolean;
   undoSignal: number;
   clearSignal: number;
   screenshotSignal: number;
@@ -127,6 +129,7 @@ export default function ChartPane({
   syncCrosshair,
   syncedTime,
   pineScripts,
+  showOrderBlocks,
   undoSignal,
   clearSignal,
   screenshotSignal,
@@ -144,6 +147,7 @@ export default function ChartPane({
   const lineSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const pineSeriesListRef = useRef<ISeriesApi<'Line'>[]>([]);
   const drawingPrimitiveRef = useRef<ChartDrawingPrimitive | null>(null);
+  const obPrimitiveRef = useRef<LuxOrderBlockPrimitive | null>(null);
 
   const fullCandlesRef = useRef<CandlestickData<Time>[]>([]);
   const candlesDataRef = useRef<CandlestickData<Time>[]>([]);
@@ -196,12 +200,15 @@ export default function ChartPane({
     drawingPrimitiveRef.current?.setVisibility(drawingsVisible);
   }, [drawingsVisible]);
 
-  // Hàm tính toán & vẽ lại toàn bộ Pine Script đang bật lên chart
+  useEffect(() => {
+    obPrimitiveRef.current?.setOptions(showOrderBlocks, 5);
+  }, [showOrderBlocks]);
+
+  // Tính toán & vẽ lại toàn bộ Pine Script đang bật lên chart
   const recomputePineIndicators = (scripts = pineScriptsRef.current) => {
     const chart = chartRef.current;
     if (!chart) return;
 
-    // Xóa các series cũ
     for (const s of pineSeriesListRef.current) {
       try {
         chart.removeSeries(s);
@@ -222,7 +229,7 @@ export default function ChartPane({
       for (const plot of result.plots) {
         const series = chart.addSeries(LineSeries, {
           color: plot.color,
-          lineWidth: (Math.min(4, Math.max(1, plot.lineWidth)) as LineWidth),
+          lineWidth: Math.min(4, Math.max(1, plot.lineWidth)) as LineWidth,
           priceLineVisible: false,
           lastValueVisible: true,
         });
@@ -470,6 +477,11 @@ export default function ChartPane({
       visible: false,
     });
 
+    const obPrimitive = new LuxOrderBlockPrimitive(() => candlesDataRef.current);
+    obPrimitive.setOptions(showOrderBlocks, 5);
+    candleSeries.attachPrimitive(obPrimitive);
+    obPrimitiveRef.current = obPrimitive;
+
     const drawingPrimitive = new ChartDrawingPrimitive(() => candlesDataRef.current);
     candleSeries.attachPrimitive(drawingPrimitive);
     drawingPrimitiveRef.current = drawingPrimitive;
@@ -708,7 +720,7 @@ export default function ChartPane({
     }
   }, [chartType]);
 
-  // Nhận Tick Real-time & cập nhật cả Pine Script
+  // Nhận Tick Real-time & cập nhật cả Pine Script lẫn Order Block
   useEffect(() => {
     let ws: WebSocket | null = null;
     let reconnectTimer: number;
@@ -841,7 +853,7 @@ export default function ChartPane({
         </div>
       </div>
 
-      {/* Header OHLC + Danh sách chỉ báo Pine Script đang chạy */}
+      {/* Header OHLC + Danh sách chỉ báo đang chạy */}
       <div className="absolute top-2.5 left-3 z-10 flex flex-col gap-0.5">
         <div className="pointer-events-none flex items-center gap-1.5 text-xs">
           <span className="font-semibold text-[#131722]">
@@ -860,6 +872,11 @@ export default function ChartPane({
               Seconds
             </span>
           )}
+          {showOrderBlocks && (
+            <span className="text-[10px] bg-emerald-100 text-emerald-800 px-1.5 rounded font-semibold">
+              OB LuxAlgo
+            </span>
+          )}
           {replayMode === 'active' && (
             <span className="text-[10px] bg-blue-100 text-[#2962ff] px-1.5 rounded font-semibold">
               Replay ({replayProgress.current}/{replayProgress.total})
@@ -876,7 +893,7 @@ export default function ChartPane({
           </div>
         )}
 
-        {/* Legend các chỉ báo Pine Script (Ẩn/Hiện hoặc Xóa) */}
+        {/* Legend các chỉ báo Pine Script */}
         {pineScripts.length > 0 && (
           <div className="flex flex-col gap-0.5 mt-0.5">
             {pineScripts.map((script) => (
@@ -925,7 +942,7 @@ export default function ChartPane({
 
       <div ref={chartContainerRef} className="w-full h-full" />
 
-      {/* Thanh điều khiển Bar Replay riêng của khung */}
+      {/* Thanh điều khiển Bar Replay */}
       {replayMode === 'active' && (
         <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 bg-white border border-[#e0e3eb] shadow-xl rounded-lg px-2.5 py-1 flex items-center gap-1.5 text-xs">
           <button
