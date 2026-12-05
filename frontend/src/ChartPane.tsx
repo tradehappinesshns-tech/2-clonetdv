@@ -26,6 +26,11 @@ import {
 import { compileAndRunPine } from './pineCompiler';
 import { LuxOrderBlockPrimitive } from './OrderBlockIndicator';
 import { DualBollingerBandsManager } from './BollingerBandsIndicator';
+import {
+  applyVsaBarColors,
+  DEFAULT_VSA_CONFIG,
+  type CandleWithVolume,
+} from './VsaVolumeIndicator';
 
 export const TF_SECONDS: Record<string, number> = {
   '5s': 5,
@@ -74,7 +79,7 @@ export interface ChartPaneProps {
   pineScripts: ActivePineScript[];
   showOrderBlocks: boolean;
   showBollingerBands: boolean;
-  // Shared Multi-TF Replay Props
+  showVsaVolume: boolean;
   replayMode: ReplayMode;
   replayCurrentTime: number | null;
   isReplayDriver: boolean;
@@ -86,7 +91,6 @@ export interface ChartPaneProps {
   onReplaySpeedChange: (speed: number) => void;
   onReplaySelectRequest: () => void;
   onReplayExit: () => void;
-  // Signals
   undoSignal: number;
   clearSignal: number;
   screenshotSignal: number;
@@ -145,6 +149,7 @@ export default function ChartPane({
   pineScripts,
   showOrderBlocks,
   showBollingerBands,
+  showVsaVolume,
   replayMode,
   replayCurrentTime,
   isReplayDriver,
@@ -176,8 +181,8 @@ export default function ChartPane({
   const obPrimitiveRef = useRef<LuxOrderBlockPrimitive | null>(null);
   const bbManagerRef = useRef<DualBollingerBandsManager | null>(null);
 
-  const fullCandlesRef = useRef<CandlestickData<Time>[]>([]);
-  const candlesDataRef = useRef<CandlestickData<Time>[]>([]);
+  const fullCandlesRef = useRef<CandleWithVolume[]>([]);
+  const candlesDataRef = useRef<CandleWithVolume[]>([]);
   const isFetchingHistoryRef = useRef<boolean>(false);
 
   const symbolRef = useRef(symbol);
@@ -187,6 +192,7 @@ export default function ChartPane({
   const magnetRef = useRef(magnetEnabled);
   const firstPointRef = useRef<ChartPoint | null>(null);
   const pineScriptsRef = useRef<ActivePineScript[]>(pineScripts);
+  const showVsaRef = useRef<boolean>(showVsaVolume);
 
   const replayModeRef = useRef<ReplayMode>(replayMode);
   const replayCurrentTimeRef = useRef<number | null>(replayCurrentTime);
@@ -231,6 +237,18 @@ export default function ChartPane({
   useEffect(() => {
     bbManagerRef.current?.setEnabled(showBollingerBands, candlesDataRef.current);
   }, [showBollingerBands]);
+
+  useEffect(() => {
+    showVsaRef.current = showVsaVolume;
+    if (candlesDataRef.current.length > 0) {
+      candleSeriesRef.current?.setData(
+        applyVsaBarColors(candlesDataRef.current, {
+          ...DEFAULT_VSA_CONFIG,
+          enabled: showVsaVolume,
+        })
+      );
+    }
+  }, [showVsaVolume]);
 
   const recomputePineIndicators = (scripts = pineScriptsRef.current) => {
     const chart = chartRef.current;
@@ -325,9 +343,14 @@ export default function ChartPane({
     }
   }, [syncedTime, syncCrosshair, isActive]);
 
-  const renderVisibleCandles = (visibleData: CandlestickData<Time>[]) => {
+  const renderVisibleCandles = (visibleData: CandleWithVolume[]) => {
     candlesDataRef.current = visibleData;
-    candleSeriesRef.current?.setData(visibleData);
+    candleSeriesRef.current?.setData(
+      applyVsaBarColors(visibleData, {
+        ...DEFAULT_VSA_CONFIG,
+        enabled: showVsaRef.current,
+      })
+    );
     lineSeriesRef.current?.setData(
       visibleData.map((c) => ({ time: c.time, value: c.close }))
     );
@@ -344,7 +367,7 @@ export default function ChartPane({
     recomputePineIndicators();
   };
 
-  const syncSeriesData = (data: CandlestickData<Time>[]) => {
+  const syncSeriesData = (data: CandleWithVolume[]) => {
     fullCandlesRef.current = data;
     if (replayModeRef.current === 'active' && replayCurrentTimeRef.current !== null) {
       applyReplayTimestamp(replayCurrentTimeRef.current);
@@ -435,7 +458,7 @@ export default function ChartPane({
     sym: string,
     tf: string,
     endTime?: number
-  ): Promise<CandlestickData<Time>[]> => {
+  ): Promise<CandleWithVolume[]> => {
     try {
       const url = new URL(`${API_BASE_URL}/api/candles`);
       url.searchParams.set('symbol', sym);
@@ -453,6 +476,7 @@ export default function ChartPane({
         high: Number(c.high),
         low: Number(c.low),
         close: Number(c.close),
+        volume: Number(c.volume ?? c.tick_volume ?? 0),
       }));
     } catch {
       return [];
@@ -792,6 +816,7 @@ export default function ChartPane({
           const open = isSecondTf ? close : Number(msg.open ?? close);
           const high = isSecondTf ? close : Number(msg.high ?? close);
           const low = isSecondTf ? close : Number(msg.low ?? close);
+          const vol = Number(msg.volume ?? msg.tick_volume ?? 1);
 
           const full = fullCandlesRef.current;
           const lastCandle = full[full.length - 1];
@@ -801,18 +826,23 @@ export default function ChartPane({
           }
 
           if (lastCandle && Number(lastCandle.time) === Number(candleTime)) {
-            const updated: CandlestickData<Time> = {
+            const updated: CandleWithVolume = {
               time: candleTime,
               open: lastCandle.open,
               high: Math.max(lastCandle.high, high),
               low: Math.min(lastCandle.low, low),
               close: close,
+              volume: (lastCandle.volume ?? 0) + vol,
             };
             full[full.length - 1] = updated;
 
             if (replayModeRef.current === 'off') {
               candlesDataRef.current[candlesDataRef.current.length - 1] = updated;
-              candleSeriesRef.current.update(updated);
+              const styledList = applyVsaBarColors(candlesDataRef.current, {
+                ...DEFAULT_VSA_CONFIG,
+                enabled: showVsaRef.current,
+              });
+              candleSeriesRef.current.update(styledList[styledList.length - 1]);
               lineSeriesRef.current?.update({ time: candleTime, value: close });
               bbManagerRef.current?.update(candlesDataRef.current);
               setOhlc({ o: updated.open, h: updated.high, l: updated.low, c: updated.close });
@@ -821,12 +851,13 @@ export default function ChartPane({
               }
             }
           } else if (!lastCandle || Number(candleTime) > Number(lastCandle.time)) {
-            const newCandle: CandlestickData<Time> = {
+            const newCandle: CandleWithVolume = {
               time: candleTime,
               open: open,
               high: high,
               low: low,
               close: close,
+              volume: vol,
             };
             full.push(newCandle);
 
@@ -902,6 +933,11 @@ export default function ChartPane({
           {SECOND_TFS.has(timeframe) && (
             <span className="text-[10px] bg-amber-100 text-amber-800 px-1.5 rounded font-medium">
               Seconds
+            </span>
+          )}
+          {showVsaVolume && (
+            <span className="text-[10px] bg-fuchsia-100 text-fuchsia-800 px-1.5 rounded font-semibold">
+              VSA Wyckoff
             </span>
           )}
           {showBollingerBands && (

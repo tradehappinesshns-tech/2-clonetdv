@@ -104,6 +104,7 @@ export default function TradingChart() {
   const [showIndicatorsMenu, setShowIndicatorsMenu] = useState(false);
 
   // Các chỉ báo tích hợp độc lập
+  const [showVsaVolume, setShowVsaVolume] = useState(true);
   const [showBollingerBands, setShowBollingerBands] = useState(true);
   const [showOrderBlocks, setShowOrderBlocks] = useState(false);
 
@@ -286,6 +287,7 @@ export default function TradingChart() {
       pineScripts={pineScripts}
       showOrderBlocks={showOrderBlocks}
       showBollingerBands={showBollingerBands}
+      showVsaVolume={showVsaVolume}
       replayMode={replayMode}
       replayCurrentTime={replayCurrentTime}
       isReplayDriver={idx === replayDriverIndex}
@@ -469,7 +471,7 @@ export default function TradingChart() {
           <button
             onClick={() => setShowIndicatorsMenu((v) => !v)}
             className={`flex items-center gap-1 px-2 py-1 rounded cursor-pointer ${
-              showBollingerBands || showOrderBlocks
+              showVsaVolume || showBollingerBands || showOrderBlocks
                 ? 'bg-[#e3effd] text-[#2962ff] font-medium'
                 : 'hover:bg-[#f0f3fa]'
             }`}
@@ -480,10 +482,26 @@ export default function TradingChart() {
           </button>
 
           {showIndicatorsMenu && (
-            <div className="absolute top-8 left-0 w-68 bg-white border border-[#e0e3eb] rounded-md shadow-xl py-1.5 z-50 text-xs">
+            <div className="absolute top-8 left-0 w-72 bg-white border border-[#e0e3eb] rounded-md shadow-xl py-1.5 z-50 text-xs">
               <div className="px-3 py-1 text-[10px] font-semibold text-gray-400 tracking-wider">
                 CHỈ BÁO TÍCH HỢP
               </div>
+
+              <button
+                onClick={() => setShowVsaVolume((v) => !v)}
+                className="w-full text-left px-3 py-1.5 hover:bg-[#f0f3fa] flex items-center justify-between font-medium cursor-pointer"
+              >
+                <span>VSA Wyckoff Bar Color (MA20)</span>
+                <span
+                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                    showVsaVolume
+                      ? 'bg-emerald-100 text-emerald-700'
+                      : 'bg-gray-100 text-gray-500'
+                  }`}
+                >
+                  {showVsaVolume ? 'BẬT' : 'TẮT'}
+                </span>
+              </button>
 
               <button
                 onClick={() => setShowBollingerBands((v) => !v)}
