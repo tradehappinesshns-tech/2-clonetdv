@@ -41,6 +41,11 @@ import {
   Maximize2,
   Camera,
   Lightbulb,
+  Play,
+  Pause,
+  SkipForward,
+  Scissors,
+  X,
 } from 'lucide-react';
 import {
   ChartDrawingPrimitive,
@@ -131,6 +136,8 @@ function snapPriceToCandle(
   return snapped;
 }
 
+type ReplayMode = 'off' | 'selecting' | 'active';
+
 export default function TradingChart() {
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
   const chartRef = useRef<IChartApi | null>(null);
@@ -138,8 +145,16 @@ export default function TradingChart() {
   const lineSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
   const drawingPrimitiveRef = useRef<ChartDrawingPrimitive | null>(null);
 
+  // Dữ liệu gốc toàn bộ nến & dữ liệu đang hiển thị
+  const fullCandlesRef = useRef<CandlestickData<Time>[]>([]);
   const candlesDataRef = useRef<CandlestickData<Time>[]>([]);
   const isFetchingHistoryRef = useRef<boolean>(false);
+
+  // Refs cho Bar Replay
+  const replayModeRef = useRef<ReplayMode>('off');
+  const replayIndexRef = useRef<number>(0);
+  const replayTimerRef = useRef<number | null>(null);
+  const replayCutLineRef = useRef<HTMLDivElement | null>(null);
 
   const symbolRef = useRef<string>('XAUUSD');
   const timeframeRef = useRef<string>('15m');
@@ -155,6 +170,15 @@ export default function TradingChart() {
   const [showSymbolMenu, setShowSymbolMenu] = useState(false);
   const [showTfDropdown, setShowTfDropdown] = useState(false);
   const [showChartTypeMenu, setShowChartTypeMenu] = useState(false);
+
+  // States cho Bar Replay
+  const [replayMode, setReplayMode] = useState<ReplayMode>('off');
+  const [isReplayPlaying, setIsReplayPlaying] = useState(false);
+  const [replaySpeed, setReplaySpeed] = useState<number>(1);
+  const [replayProgress, setReplayProgress] = useState<{ current: number; total: number }>({
+    current: 0,
+    total: 0,
+  });
 
   const [activeTool, setActiveTool] = useState<DrawingTool>('cursor');
   const [magnetEnabled, setMagnetEnabled] = useState(false);
@@ -181,22 +205,123 @@ export default function TradingChart() {
     drawingPrimitiveRef.current?.setVisibility(next);
   };
 
-  const syncSeriesData = (data: CandlestickData<Time>[]) => {
-    candlesDataRef.current = data;
+  const renderVisibleCandles = (visibleData: CandlestickData<Time>[]) => {
+    candlesDataRef.current = visibleData;
     if (candleSeriesRef.current) {
-      candleSeriesRef.current.setData(data);
+      candleSeriesRef.current.setData(visibleData);
     }
     if (lineSeriesRef.current) {
       lineSeriesRef.current.setData(
-        data.map((c) => ({ time: c.time, value: c.close }))
+        visibleData.map((c) => ({ time: c.time, value: c.close }))
       );
     }
-    if (data.length > 0) {
-      const last = data[data.length - 1];
+    if (visibleData.length > 0) {
+      const last = visibleData[visibleData.length - 1];
       setOhlc({ o: last.open, h: last.high, l: last.low, c: last.close });
     } else {
       setOhlc(null);
     }
+  };
+
+  const syncSeriesData = (data: CandlestickData<Time>[]) => {
+    fullCandlesRef.current = data;
+    renderVisibleCandles(data);
+  };
+
+  // --- CÁC HÀM ĐIỀU KHIỂN BAR REPLAY ---
+  const stopReplayTimer = () => {
+    if (replayTimerRef.current !== null) {
+      window.clearInterval(replayTimerRef.current);
+      replayTimerRef.current = null;
+    }
+    setIsReplayPlaying(false);
+  };
+
+  const enterReplaySelectMode = () => {
+    stopReplayTimer();
+    selectTool('cursor');
+    setReplayMode('selecting');
+    replayModeRef.current = 'selecting';
+  };
+
+  const startReplayAtIndex = (idx: number) => {
+    const full = fullCandlesRef.current;
+    if (full.length === 0) return;
+
+    const clampedIdx = Math.max(0, Math.min(idx, full.length - 1));
+    replayIndexRef.current = clampedIdx;
+    replayModeRef.current = 'active';
+    setReplayMode('active');
+    setReplayProgress({ current: clampedIdx + 1, total: full.length });
+
+    if (replayCutLineRef.current) {
+      replayCutLineRef.current.style.display = 'none';
+    }
+
+    renderVisibleCandles(full.slice(0, clampedIdx + 1));
+  };
+
+  const stepReplayForward = () => {
+    const full = fullCandlesRef.current;
+    const nextIdx = replayIndexRef.current + 1;
+
+    if (nextIdx >= full.length) {
+      stopReplayTimer();
+      return;
+    }
+
+    replayIndexRef.current = nextIdx;
+    setReplayProgress({ current: nextIdx + 1, total: full.length });
+
+    const nextCandle = full[nextIdx];
+    candlesDataRef.current.push(nextCandle);
+    candleSeriesRef.current?.update(nextCandle);
+    lineSeriesRef.current?.update({ time: nextCandle.time, value: nextCandle.close });
+    setOhlc({
+      o: nextCandle.open,
+      h: nextCandle.high,
+      l: nextCandle.low,
+      c: nextCandle.close,
+    });
+  };
+
+  const toggleReplayPlay = () => {
+    if (isReplayPlaying) {
+      stopReplayTimer();
+      return;
+    }
+
+    if (replayIndexRef.current >= fullCandlesRef.current.length - 1) {
+      return;
+    }
+
+    setIsReplayPlaying(true);
+    const intervalMs = Math.max(80, Math.round(600 / replaySpeed));
+    replayTimerRef.current = window.setInterval(() => {
+      stepReplayForward();
+    }, intervalMs);
+  };
+
+  const changeReplaySpeed = (speed: number) => {
+    setReplaySpeed(speed);
+    if (isReplayPlaying) {
+      stopReplayTimer();
+      setIsReplayPlaying(true);
+      const intervalMs = Math.max(80, Math.round(600 / speed));
+      replayTimerRef.current = window.setInterval(() => {
+        stepReplayForward();
+      }, intervalMs);
+    }
+  };
+
+  const exitReplay = () => {
+    stopReplayTimer();
+    setReplayMode('off');
+    replayModeRef.current = 'off';
+    if (replayCutLineRef.current) {
+      replayCutLineRef.current.style.display = 'none';
+    }
+    renderVisibleCandles([...fullCandlesRef.current]);
   };
 
   const fetchCandles = async (sym: string, tf: string, endTime?: number) => {
@@ -311,6 +436,29 @@ export default function TradingChart() {
 
     chart.subscribeClick((param) => {
       if (!param.point) return;
+
+      // Xử lý click chọn điểm cắt khi đang ở chế độ Bar Replay Selecting
+      if (replayModeRef.current === 'selecting') {
+        const full = fullCandlesRef.current;
+        if (full.length === 0) return;
+
+        let targetIdx = -1;
+        if (param.time) {
+          const clickedTime = Number(param.time);
+          targetIdx = full.findIndex((c) => Number(c.time) === clickedTime);
+        }
+        if (targetIdx < 0) {
+          const logical = chart.timeScale().coordinateToLogical(param.x);
+          if (logical !== null) {
+            targetIdx = Math.max(0, Math.min(Math.round(logical), full.length - 1));
+          }
+        }
+        if (targetIdx >= 0) {
+          startReplayAtIndex(targetIdx);
+        }
+        return;
+      }
+
       const tool = activeToolRef.current;
       if (tool === 'cursor') return;
 
@@ -358,6 +506,16 @@ export default function TradingChart() {
     });
 
     chart.subscribeCrosshairMove((param) => {
+      // Hiển thị vạch cắt màu xanh khi di chuột chọn điểm bắt đầu Replay
+      if (replayModeRef.current === 'selecting' && replayCutLineRef.current) {
+        if (param.point && param.point.x >= 0) {
+          replayCutLineRef.current.style.display = 'block';
+          replayCutLineRef.current.style.transform = `translateX(${param.point.x}px)`;
+        } else {
+          replayCutLineRef.current.style.display = 'none';
+        }
+      }
+
       if (param.time && param.seriesData) {
         const data = param.seriesData.get(candleSeries) as CandlestickData<Time> | undefined;
         if (data) {
@@ -389,10 +547,10 @@ export default function TradingChart() {
 
     chart.timeScale().subscribeVisibleLogicalRangeChange(async (logicalRange) => {
       if (!logicalRange) return;
-      if (SECOND_TFS.has(timeframeRef.current)) return;
+      if (SECOND_TFS.has(timeframeRef.current) || replayModeRef.current !== 'off') return;
 
       if (logicalRange.from < 15 && !isFetchingHistoryRef.current) {
-        const oldestCandle = candlesDataRef.current[0];
+        const oldestCandle = fullCandlesRef.current[0];
         if (!oldestCandle) return;
 
         isFetchingHistoryRef.current = true;
@@ -408,7 +566,7 @@ export default function TradingChart() {
           );
 
           if (filteredOlder.length > 0) {
-            syncSeriesData([...filteredOlder, ...candlesDataRef.current]);
+            syncSeriesData([...filteredOlder, ...fullCandlesRef.current]);
           }
         } finally {
           isFetchingHistoryRef.current = false;
@@ -433,14 +591,23 @@ export default function TradingChart() {
         setShowSymbolMenu(false);
         setShowTfDropdown(false);
         setShowChartTypeMenu(false);
+        if (replayModeRef.current === 'selecting') {
+          exitReplay();
+        }
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         drawingPrimitiveRef.current?.undoLast();
+      }
+      // Phím tắt tua tiến 1 nến khi đang Replay: Shift + ArrowRight
+      if (replayModeRef.current === 'active' && e.shiftKey && e.key === 'ArrowRight') {
+        e.preventDefault();
+        stepReplayForward();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
 
     return () => {
+      stopReplayTimer();
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('keydown', handleKeyDown);
       chart.remove();
@@ -481,10 +648,9 @@ export default function TradingChart() {
           const high = isSecondTf ? close : Number(msg.high ?? close);
           const low = isSecondTf ? close : Number(msg.low ?? close);
 
-          const list = candlesDataRef.current;
-          const lastCandle = list[list.length - 1];
+          const full = fullCandlesRef.current;
+          const lastCandle = full[full.length - 1];
 
-          // Chặn tick bị lệch múi giờ quá xa so với cây nến lịch sử cuối cùng
           if (!isSecondTf && lastCandle && Number(candleTime) - Number(lastCandle.time) > tfSec * 2) {
             return;
           }
@@ -497,10 +663,15 @@ export default function TradingChart() {
               low: Math.min(lastCandle.low, low),
               close: close,
             };
-            list[list.length - 1] = updated;
-            candleSeriesRef.current.update(updated);
-            lineSeriesRef.current?.update({ time: candleTime, value: close });
-            setOhlc({ o: updated.open, h: updated.high, l: updated.low, c: updated.close });
+            full[full.length - 1] = updated;
+
+            // Chỉ vẽ lên chart nếu không ở chế độ Replay
+            if (replayModeRef.current === 'off') {
+              candlesDataRef.current[candlesDataRef.current.length - 1] = updated;
+              candleSeriesRef.current.update(updated);
+              lineSeriesRef.current?.update({ time: candleTime, value: close });
+              setOhlc({ o: updated.open, h: updated.high, l: updated.low, c: updated.close });
+            }
           } else if (!lastCandle || Number(candleTime) > Number(lastCandle.time)) {
             const newCandle: CandlestickData<Time> = {
               time: candleTime,
@@ -509,10 +680,14 @@ export default function TradingChart() {
               low: low,
               close: close,
             };
-            list.push(newCandle);
-            candleSeriesRef.current.update(newCandle);
-            lineSeriesRef.current?.update({ time: candleTime, value: close });
-            setOhlc({ o: open, h: high, l: low, c: close });
+            full.push(newCandle);
+
+            if (replayModeRef.current === 'off') {
+              candlesDataRef.current.push(newCandle);
+              candleSeriesRef.current.update(newCandle);
+              lineSeriesRef.current?.update({ time: candleTime, value: close });
+              setOhlc({ o: open, h: high, l: low, c: close });
+            }
           }
         } catch (err) {
           console.error('Lỗi xử lý tick WebSocket:', err);
@@ -529,11 +704,14 @@ export default function TradingChart() {
   }, []);
 
   const handleTimeframeChange = async (tf: string) => {
+    if (replayModeRef.current !== 'off') {
+      exitReplay();
+    }
+
     setTimeframe(tf);
     timeframeRef.current = tf;
     setShowTfDropdown(false);
 
-    // Bật hiển thị giây trên trục thời gian khi chọn 5s / 15s / 30s
     chartRef.current?.timeScale().applyOptions({
       secondsVisible: SECOND_TFS.has(tf),
     });
@@ -546,6 +724,10 @@ export default function TradingChart() {
   };
 
   const handleSymbolChange = async (sym: string) => {
+    if (replayModeRef.current !== 'off') {
+      exitReplay();
+    }
+
     setSymbol(sym);
     symbolRef.current = sym;
     setShowSymbolMenu(false);
@@ -776,8 +958,15 @@ export default function TradingChart() {
           <span>Alert</span>
         </button>
 
-        {/* Replay */}
-        <button className="flex items-center gap-1 px-2 py-1 hover:bg-[#f0f3fa] rounded cursor-pointer">
+        {/* Replay Button */}
+        <button
+          onClick={() => (replayMode === 'off' ? enterReplaySelectMode() : exitReplay())}
+          className={`flex items-center gap-1 px-2 py-1 rounded cursor-pointer transition-colors ${
+            replayMode !== 'off'
+              ? 'bg-[#2962ff] text-white font-medium'
+              : 'hover:bg-[#f0f3fa] text-[#131722]'
+          }`}
+        >
           <Rewind size={15} />
           <span>Replay</span>
         </button>
@@ -806,7 +995,12 @@ export default function TradingChart() {
               Magnet
             </span>
           )}
-          {activeTool !== 'cursor' && (
+          {replayMode === 'selecting' && (
+            <span className="text-[11px] text-[#2962ff] bg-[#e3effd] px-2 py-0.5 rounded font-medium">
+              Click vào cây nến muốn tua ngược · ESC hủy
+            </span>
+          )}
+          {activeTool !== 'cursor' && replayMode === 'off' && (
             <span className="text-[11px] text-[#2962ff] bg-[#e3effd] px-2 py-0.5 rounded">
               Click vẽ · ESC hủy
             </span>
@@ -940,7 +1134,22 @@ export default function TradingChart() {
         </aside>
 
         {/* MAIN CHART AREA */}
-        <main className={`relative flex-1 h-full ${activeTool !== 'cursor' ? 'cursor-crosshair' : ''}`}>
+        <main
+          className={`relative flex-1 h-full ${
+            activeTool !== 'cursor' || replayMode === 'selecting' ? 'cursor-crosshair' : ''
+          }`}
+        >
+          {/* Vạch xanh dọc chỉ điểm cắt khi chọn Bar Replay */}
+          <div
+            ref={replayCutLineRef}
+            style={{ display: 'none' }}
+            className="pointer-events-none absolute top-0 bottom-0 left-0 w-[2px] bg-[#2962ff] z-20"
+          >
+            <div className="bg-[#2962ff] text-white text-[10px] font-semibold px-1.5 py-0.5 rounded-r whitespace-nowrap mt-12">
+              Jump to bar
+            </div>
+          </div>
+
           <div className="absolute top-3 left-3 z-10 pointer-events-none flex flex-col gap-1">
             <div className="flex items-center gap-2 text-sm">
               <span className="font-semibold">
@@ -951,6 +1160,11 @@ export default function TradingChart() {
               {SECOND_TFS.has(timeframe) && (
                 <span className="text-[11px] bg-amber-100 text-amber-800 px-1.5 py-0.2 rounded font-medium">
                   Seconds Stream
+                </span>
+              )}
+              {replayMode === 'active' && (
+                <span className="text-[11px] bg-blue-100 text-[#2962ff] px-2 py-0.5 rounded font-semibold">
+                  Replay ({replayProgress.current}/{replayProgress.total})
                 </span>
               )}
             </div>
@@ -965,6 +1179,67 @@ export default function TradingChart() {
           </div>
 
           <div ref={chartContainerRef} className="w-full h-full" />
+
+          {/* THANH ĐIỀU KHIỂN BAR REPLAY NỔI GIỐNG TRADINGVIEW */}
+          {replayMode === 'active' && (
+            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 bg-white border border-[#e0e3eb] shadow-xl rounded-lg px-3 py-1.5 flex items-center gap-2 text-xs">
+              <button
+                title="Chọn lại cây nến bắt đầu"
+                onClick={enterReplaySelectMode}
+                className="flex items-center gap-1 px-2 py-1 rounded hover:bg-[#f0f3fa] text-[#131722] font-medium cursor-pointer"
+              >
+                <Scissors size={14} className="text-[#2962ff]" />
+                <span>Select bar</span>
+              </button>
+
+              <div className="h-4 w-[1px] bg-[#e0e3eb]" />
+
+              <button
+                title={isReplayPlaying ? 'Tạm dừng' : 'Tự động chạy'}
+                onClick={toggleReplayPlay}
+                className="p-1.5 rounded hover:bg-[#f0f3fa] text-[#131722] cursor-pointer"
+              >
+                {isReplayPlaying ? <Pause size={15} /> : <Play size={15} />}
+              </button>
+
+              <button
+                title="Tiến 1 nến (Shift + →)"
+                onClick={stepReplayForward}
+                className="p-1.5 rounded hover:bg-[#f0f3fa] text-[#131722] cursor-pointer"
+              >
+                <SkipForward size={15} />
+              </button>
+
+              <div className="h-4 w-[1px] bg-[#e0e3eb]" />
+
+              {/* Tốc độ chạy Replay */}
+              <div className="flex items-center gap-1">
+                {[1, 2, 5, 10].map((spd) => (
+                  <button
+                    key={spd}
+                    onClick={() => changeReplaySpeed(spd)}
+                    className={`px-1.5 py-0.5 rounded font-mono text-[11px] cursor-pointer ${
+                      replaySpeed === spd
+                        ? 'bg-[#e3effd] text-[#2962ff] font-bold'
+                        : 'hover:bg-[#f0f3fa] text-gray-600'
+                    }`}
+                  >
+                    {spd}x
+                  </button>
+                ))}
+              </div>
+
+              <div className="h-4 w-[1px] bg-[#e0e3eb]" />
+
+              <button
+                title="Thoát chế độ Replay"
+                onClick={exitReplay}
+                className="p-1 rounded hover:bg-red-50 text-gray-500 hover:text-red-600 cursor-pointer"
+              >
+                <X size={15} />
+              </button>
+            </div>
+          )}
         </main>
       </div>
 
