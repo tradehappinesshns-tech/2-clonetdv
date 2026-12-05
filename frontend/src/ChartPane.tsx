@@ -21,6 +21,7 @@ import {
 import {
   ChartDrawingPrimitive,
   type DrawingTool,
+  type DrawingShape,
   type ChartPoint,
 } from './DrawingPrimitive';
 import { compileAndRunPine } from './pineCompiler';
@@ -77,6 +78,8 @@ export interface ChartPaneProps {
   activeTool: DrawingTool;
   magnetEnabled: boolean;
   drawingsVisible: boolean;
+  sharedShapes: DrawingShape[];
+  onAddShape: (shape: DrawingShape) => void;
   syncCrosshair: boolean;
   syncedTime: number | null;
   pineScripts: ActivePineScript[];
@@ -97,8 +100,6 @@ export interface ChartPaneProps {
   onReplaySpeedChange: (speed: number) => void;
   onReplaySelectRequest: () => void;
   onReplayExit: () => void;
-  undoSignal: number;
-  clearSignal: number;
   screenshotSignal: number;
   onSelectPane: () => void;
   onToolUsed: () => void;
@@ -150,6 +151,8 @@ export default function ChartPane({
   activeTool,
   magnetEnabled,
   drawingsVisible,
+  sharedShapes,
+  onAddShape,
   syncCrosshair,
   syncedTime,
   pineScripts,
@@ -170,8 +173,6 @@ export default function ChartPane({
   onReplaySpeedChange,
   onReplaySelectRequest,
   onReplayExit,
-  undoSignal,
-  clearSignal,
   screenshotSignal,
   onSelectPane,
   onToolUsed,
@@ -206,6 +207,8 @@ export default function ChartPane({
   const firstPointRef = useRef<ChartPoint | null>(null);
   const pineScriptsRef = useRef<ActivePineScript[]>(pineScripts);
   const showVsaRef = useRef<boolean>(showVsaVolume);
+  const sharedShapesRef = useRef<DrawingShape[]>(sharedShapes);
+  const onAddShapeRef = useRef(onAddShape);
 
   const replayModeRef = useRef<ReplayMode>(replayMode);
   const replayCurrentTimeRef = useRef<number | null>(replayCurrentTime);
@@ -242,6 +245,16 @@ export default function ChartPane({
   useEffect(() => {
     drawingPrimitiveRef.current?.setVisibility(drawingsVisible);
   }, [drawingsVisible]);
+
+  useEffect(() => {
+    onAddShapeRef.current = onAddShape;
+  }, [onAddShape]);
+
+  // Đồng bộ toàn bộ nét vẽ chung sang primitive của từng khung
+  useEffect(() => {
+    sharedShapesRef.current = sharedShapes;
+    drawingPrimitiveRef.current?.setShapes(sharedShapes);
+  }, [sharedShapes]);
 
   useEffect(() => {
     obPrimitiveRef.current?.setOptions(showOrderBlocks, 5);
@@ -313,18 +326,6 @@ export default function ChartPane({
     pineScriptsRef.current = pineScripts;
     recomputePineIndicators(pineScripts);
   }, [pineScripts]);
-
-  useEffect(() => {
-    if (undoSignal > 0 && isActiveRef.current) {
-      drawingPrimitiveRef.current?.undoLast();
-    }
-  }, [undoSignal]);
-
-  useEffect(() => {
-    if (clearSignal > 0 && isActiveRef.current) {
-      drawingPrimitiveRef.current?.clearAll();
-    }
-  }, [clearSignal]);
 
   useEffect(() => {
     if (screenshotSignal > 0 && isActiveRef.current && chartRef.current) {
@@ -504,7 +505,9 @@ export default function ChartPane({
         high: Number(c.high),
         low: Number(c.low),
         close: Number(c.close),
-        volume: Number(c.volume ?? c.tick_volume ?? c.real_volume ?? c.v ?? 0),
+        volume: Number(
+          c.volume ?? c.tick_volume ?? c.tickVolume ?? c.real_volume ?? c.vol ?? c.v ?? 0
+        ),
       }));
     } catch {
       return [];
@@ -624,8 +627,10 @@ export default function ChartPane({
     candleSeries.attachPrimitive(obPrimitive);
     obPrimitiveRef.current = obPrimitive;
 
-    // Gắn bộ công cụ vẽ tay
+    // Gắn bộ công cụ vẽ tay (khởi tạo sẵn với danh sách nét vẽ chung)
     const drawingPrimitive = new ChartDrawingPrimitive(() => candlesDataRef.current);
+    drawingPrimitive.setShapes(sharedShapesRef.current);
+    drawingPrimitive.setVisibility(drawingsVisible);
     candleSeries.attachPrimitive(drawingPrimitive);
     drawingPrimitiveRef.current = drawingPrimitive;
 
@@ -690,8 +695,8 @@ export default function ChartPane({
       if (!clickedPoint) return;
 
       if (tool === 'hline' || tool === 'vline') {
-        drawingPrimitive.addShape({
-          id: Date.now().toString(),
+        onAddShapeRef.current({
+          id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           type: tool,
           p1: clickedPoint,
           color: '#2962ff',
@@ -703,8 +708,8 @@ export default function ChartPane({
       if (tool === 'text') {
         const note = window.prompt('Nhập nội dung ghi chú trên chart:');
         if (note && note.trim()) {
-          drawingPrimitive.addShape({
-            id: Date.now().toString(),
+          onAddShapeRef.current({
+            id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             type: 'text',
             p1: clickedPoint,
             text: note.trim(),
@@ -718,13 +723,15 @@ export default function ChartPane({
       if (!firstPointRef.current) {
         firstPointRef.current = clickedPoint;
       } else {
-        drawingPrimitive.addShape({
-          id: Date.now().toString(),
+        onAddShapeRef.current({
+          id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           type: tool,
           p1: firstPointRef.current,
           p2: clickedPoint,
           color: '#2962ff',
         });
+        firstPointRef.current = null;
+        drawingPrimitive.setDraft(null);
         onToolUsed();
       }
     });

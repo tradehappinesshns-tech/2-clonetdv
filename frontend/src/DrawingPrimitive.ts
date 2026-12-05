@@ -285,7 +285,10 @@ class DrawingPaneRenderer implements IPrimitivePaneRenderer {
             if (ly === null) continue;
 
             ctx.strokeStyle = item.color;
-            ctx.lineWidth = item.level === 0.5 || item.level === 0.618 || item.level === 0.705 ? 1.5 : 1;
+            ctx.lineWidth =
+              item.level === 0.5 || item.level === 0.618 || item.level === 0.705
+                ? 1.5
+                : 1;
             ctx.beginPath();
             ctx.moveTo(left, ly);
             ctx.lineTo(right, ly);
@@ -429,8 +432,13 @@ export class ChartDrawingPrimitive {
     return [this.paneView];
   }
 
+  setShapes(shapes: DrawingShape[]) {
+    this.shapes = shapes;
+    this.requestUpdate?.();
+  }
+
   addShape(shape: DrawingShape) {
-    this.shapes.push(shape);
+    this.shapes = [...this.shapes, shape];
     this.requestUpdate?.();
   }
 
@@ -441,7 +449,7 @@ export class ChartDrawingPrimitive {
 
   undoLast() {
     if (this.shapes.length > 0) {
-      this.shapes.pop();
+      this.shapes = this.shapes.slice(0, -1);
       this.requestUpdate?.();
     }
   }

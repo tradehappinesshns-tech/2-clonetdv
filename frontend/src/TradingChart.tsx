@@ -33,12 +33,13 @@ import {
   Columns2,
   Rows2,
   LayoutGrid,
+  Grid3X3,
   PanelLeft,
   Code2,
   Play,
   X,
 } from 'lucide-react';
-import { type DrawingTool } from './DrawingPrimitive';
+import { type DrawingTool, type DrawingShape } from './DrawingPrimitive';
 import ChartPane, {
   SECOND_TFS,
   TF_SECONDS,
@@ -74,8 +75,9 @@ const EXTRA_TIMEFRAMES = [
 ];
 
 const SYMBOLS = ['XAUUSD', 'BTCUSD', 'EURUSD', 'GBPUSD', 'US30'];
+const DRAWINGS_STORAGE_KEY = 'isan_pro_synced_drawings_v1';
 
-type LayoutType = '1' | '2v' | '2h' | '3r' | '4';
+type LayoutType = '1' | '2v' | '2h' | '3r' | '4' | '6';
 
 interface PaneConfig {
   id: string;
@@ -90,12 +92,33 @@ export default function TradingChart() {
   const [syncedTime, setSyncedTime] = useState<number | null>(null);
 
   const [panes, setPanes] = useState<PaneConfig[]>([
-    { id: 'pane-1', symbol: 'XAUUSD', timeframe: '15m' },
+    { id: 'pane-1', symbol: 'XAUUSD', timeframe: '15s' },
     { id: 'pane-2', symbol: 'XAUUSD', timeframe: '1m' },
-    { id: 'pane-3', symbol: 'XAUUSD', timeframe: '1h' },
-    { id: 'pane-4', symbol: 'XAUUSD', timeframe: '5m' },
+    { id: 'pane-3', symbol: 'XAUUSD', timeframe: '5m' },
+    { id: 'pane-4', symbol: 'XAUUSD', timeframe: '15m' },
+    { id: 'pane-5', symbol: 'XAUUSD', timeframe: '1h' },
+    { id: 'pane-6', symbol: 'XAUUSD', timeframe: '4h' },
   ]);
   const [activePaneIndex, setActivePaneIndex] = useState<number>(0);
+
+  // Quản lý hình vẽ đồng bộ toàn bộ khung thời gian theo từng symbol + lưu localStorage
+  const [shapesBySymbol, setShapesBySymbol] = useState<Record<string, DrawingShape[]>>(() => {
+    try {
+      const saved = localStorage.getItem(DRAWINGS_STORAGE_KEY);
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [redoBySymbol, setRedoBySymbol] = useState<Record<string, DrawingShape[]>>({});
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(DRAWINGS_STORAGE_KEY, JSON.stringify(shapesBySymbol));
+    } catch {
+      // ignore storage quota error
+    }
+  }, [shapesBySymbol]);
 
   const [chartType, setChartType] = useState<'candles' | 'hollow' | 'line'>('candles');
   const [showSymbolMenu, setShowSymbolMenu] = useState(false);
@@ -128,14 +151,77 @@ export default function TradingChart() {
   const [drawingsVisible, setDrawingsVisible] = useState(true);
   const [wsConnected, setWsConnected] = useState(false);
 
-  const [undoSignal, setUndoSignal] = useState(0);
-  const [clearSignal, setClearSignal] = useState(0);
   const [screenshotSignal, setScreenshotSignal] = useState(0);
 
   const activePane = panes[activePaneIndex] || panes[0];
+  const currentRedoCount = (redoBySymbol[activePane.symbol] || []).length;
 
-  const visiblePaneCount =
-    layout === '1' ? 1 : layout === '2v' || layout === '2h' ? 2 : layout === '3r' ? 3 : 4;
+  const handleAddShapeForSymbol = (sym: string, shape: DrawingShape) => {
+    setShapesBySymbol((prev) => ({
+      ...prev,
+      [sym]: [...(prev[sym] || []), shape],
+    }));
+    setRedoBySymbol((prev) => ({
+      ...prev,
+      [sym]: [],
+    }));
+  };
+
+  const handleUndoDrawing = () => {
+    const sym = activePane.symbol;
+    setShapesBySymbol((prev) => {
+      const list = prev[sym] || [];
+      if (list.length === 0) return prev;
+      const last = list[list.length - 1];
+      setRedoBySymbol((rPrev) => ({
+        ...rPrev,
+        [sym]: [...(rPrev[sym] || []), last],
+      }));
+      return {
+        ...prev,
+        [sym]: list.slice(0, -1),
+      };
+    });
+  };
+
+  const handleRedoDrawing = () => {
+    const sym = activePane.symbol;
+    setRedoBySymbol((prev) => {
+      const rList = prev[sym] || [];
+      if (rList.length === 0) return prev;
+      const restored = rList[rList.length - 1];
+      setShapesBySymbol((sPrev) => ({
+        ...sPrev,
+        [sym]: [...(sPrev[sym] || []), restored],
+      }));
+      return {
+        ...prev,
+        [sym]: rList.slice(0, -1),
+      };
+    });
+  };
+
+  const handleClearDrawings = () => {
+    const sym = activePane.symbol;
+    setShapesBySymbol((prev) => ({
+      ...prev,
+      [sym]: [],
+    }));
+    setRedoBySymbol((prev) => ({
+      ...prev,
+      [sym]: [],
+    }));
+  };
+
+  const getPaneCount = (l: LayoutType) => {
+    if (l === '1') return 1;
+    if (l === '2v' || l === '2h') return 2;
+    if (l === '3r') return 3;
+    if (l === '4') return 4;
+    return 6;
+  };
+
+  const visiblePaneCount = getPaneCount(layout);
 
   const replayDriverIndex = useMemo(() => {
     let minIdx = 0;
@@ -200,8 +286,7 @@ export default function TradingChart() {
   const handleLayoutChange = (nextLayout: LayoutType) => {
     setLayout(nextLayout);
     setShowLayoutMenu(false);
-    const maxCount =
-      nextLayout === '1' ? 1 : nextLayout === '2v' || nextLayout === '2h' ? 2 : nextLayout === '3r' ? 3 : 4;
+    const maxCount = getPaneCount(nextLayout);
     if (activePaneIndex >= maxCount) {
       setActivePaneIndex(0);
     }
@@ -242,13 +327,24 @@ export default function TradingChart() {
       }
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         if (document.activeElement?.tagName !== 'TEXTAREA') {
-          setUndoSignal((n) => n + 1);
+          e.preventDefault();
+          if (e.shiftKey) {
+            handleRedoDrawing();
+          } else {
+            handleUndoDrawing();
+          }
+        }
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        if (document.activeElement?.tagName !== 'TEXTAREA') {
+          e.preventDefault();
+          handleRedoDrawing();
         }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [replayMode]);
+  }, [replayMode, activePane.symbol]);
 
   const drawingTools = [
     { id: 'cursor' as DrawingTool, icon: Crosshair, title: 'Con trỏ' },
@@ -270,59 +366,63 @@ export default function TradingChart() {
     if (layout === '2h') return <Rows2 size={15} />;
     if (layout === '3r') return <PanelLeft size={15} />;
     if (layout === '4') return <LayoutGrid size={15} />;
+    if (layout === '6') return <Grid3X3 size={15} />;
     return <Square size={15} />;
   };
 
-  const renderPane = (idx: number, showBorder: boolean) => (
-    <ChartPane
-      key={panes[idx].id}
-      paneId={panes[idx].id}
-      symbol={panes[idx].symbol}
-      timeframe={panes[idx].timeframe}
-      chartType={chartType}
-      isActive={layout === '1' ? true : activePaneIndex === idx}
-      showBorder={showBorder}
-      activeTool={activeTool}
-      magnetEnabled={magnetEnabled}
-      drawingsVisible={drawingsVisible}
-      syncCrosshair={layout === '1' ? false : syncCrosshair}
-      syncedTime={layout === '1' ? null : syncedTime}
-      pineScripts={pineScripts}
-      showOrderBlocks={showOrderBlocks}
-      showBollingerBands={showBollingerBands}
-      showVsaVolume={showVsaVolume}
-      showAsianRange={showAsianRange}
-      showSfp={showSfp}
-      showTiming={showTiming}
-      replayMode={replayMode}
-      replayCurrentTime={replayCurrentTime}
-      isReplayDriver={idx === replayDriverIndex}
-      isReplayPlaying={isReplayPlaying}
-      replaySpeed={replaySpeed}
-      onReplayCutSelected={handleReplayCutSelected}
-      onReplayTimeAdvance={setReplayCurrentTime}
-      onReplayTogglePlay={() => setIsReplayPlaying((v) => !v)}
-      onReplaySpeedChange={setReplaySpeed}
-      onReplaySelectRequest={() => {
-        setIsReplayPlaying(false);
-        setReplayMode('selecting');
-      }}
-      onReplayExit={() => {
-        setIsReplayPlaying(false);
-        setReplayCurrentTime(null);
-        setReplayMode('off');
-      }}
-      undoSignal={undoSignal}
-      clearSignal={clearSignal}
-      screenshotSignal={screenshotSignal}
-      onSelectPane={() => setActivePaneIndex(idx)}
-      onToolUsed={() => setActiveTool('cursor')}
-      onCrosshairTimeChange={setSyncedTime}
-      onWsStatusChange={idx === 0 ? setWsConnected : undefined}
-      onTogglePineScript={handleTogglePineScript}
-      onRemovePineScript={handleRemovePineScript}
-    />
-  );
+  const renderPane = (idx: number, showBorder: boolean) => {
+    const paneSym = panes[idx].symbol;
+    return (
+      <ChartPane
+        key={panes[idx].id}
+        paneId={panes[idx].id}
+        symbol={paneSym}
+        timeframe={panes[idx].timeframe}
+        chartType={chartType}
+        isActive={layout === '1' ? true : activePaneIndex === idx}
+        showBorder={showBorder}
+        activeTool={activeTool}
+        magnetEnabled={magnetEnabled}
+        drawingsVisible={drawingsVisible}
+        sharedShapes={shapesBySymbol[paneSym] || []}
+        onAddShape={(shape) => handleAddShapeForSymbol(paneSym, shape)}
+        syncCrosshair={layout === '1' ? false : syncCrosshair}
+        syncedTime={layout === '1' ? null : syncedTime}
+        pineScripts={pineScripts}
+        showOrderBlocks={showOrderBlocks}
+        showBollingerBands={showBollingerBands}
+        showVsaVolume={showVsaVolume}
+        showAsianRange={showAsianRange}
+        showSfp={showSfp}
+        showTiming={showTiming}
+        replayMode={replayMode}
+        replayCurrentTime={replayCurrentTime}
+        isReplayDriver={idx === replayDriverIndex}
+        isReplayPlaying={isReplayPlaying}
+        replaySpeed={replaySpeed}
+        onReplayCutSelected={handleReplayCutSelected}
+        onReplayTimeAdvance={setReplayCurrentTime}
+        onReplayTogglePlay={() => setIsReplayPlaying((v) => !v)}
+        onReplaySpeedChange={setReplaySpeed}
+        onReplaySelectRequest={() => {
+          setIsReplayPlaying(false);
+          setReplayMode('selecting');
+        }}
+        onReplayExit={() => {
+          setIsReplayPlaying(false);
+          setReplayCurrentTime(null);
+          setReplayMode('off');
+        }}
+        screenshotSignal={screenshotSignal}
+        onSelectPane={() => setActivePaneIndex(idx)}
+        onToolUsed={() => setActiveTool('cursor')}
+        onCrosshairTimeChange={setSyncedTime}
+        onWsStatusChange={idx === 0 ? setWsConnected : undefined}
+        onTogglePineScript={handleTogglePineScript}
+        onRemovePineScript={handleRemovePineScript}
+      />
+    );
+  };
 
   return (
     <div className="flex flex-col h-screen w-screen bg-white text-[#131722] select-none overflow-hidden">
@@ -650,15 +750,18 @@ export default function TradingChart() {
 
         {/* Undo / Redo */}
         <button
-          title="Hoàn tác (Ctrl+Z)"
-          onClick={() => setUndoSignal((n) => n + 1)}
+          title="Hoàn tác hình vừa vẽ (Ctrl+Z)"
+          onClick={handleUndoDrawing}
           className="p-1.5 hover:bg-[#f0f3fa] rounded text-gray-600 cursor-pointer"
         >
           <Undo2 size={15} />
         </button>
         <button
-          title="Làm lại"
-          className="p-1.5 hover:bg-[#f0f3fa] rounded text-gray-400 cursor-pointer"
+          title="Khôi phục hình vừa hoàn tác (Ctrl+Y)"
+          onClick={handleRedoDrawing}
+          className={`p-1.5 hover:bg-[#f0f3fa] rounded cursor-pointer ${
+            currentRedoCount > 0 ? 'text-gray-600' : 'text-gray-400'
+          }`}
         >
           <Redo2 size={15} />
         </button>
@@ -677,7 +780,7 @@ export default function TradingChart() {
           )}
           {activeTool !== 'cursor' && (
             <span className="text-[11px] text-[#2962ff] bg-[#e3effd] px-2 py-0.5 rounded">
-              Click vẽ · ESC hủy
+              Click vẽ (Sync all TFs) · ESC hủy
             </span>
           )}
 
@@ -750,6 +853,16 @@ export default function TradingChart() {
                 >
                   <LayoutGrid size={15} />
                   <span>4 khung (Lưới 2x2)</span>
+                </button>
+
+                <button
+                  onClick={() => handleLayoutChange('6')}
+                  className={`w-full text-left px-3 py-1.5 hover:bg-[#f0f3fa] flex items-center gap-2.5 ${
+                    layout === '6' ? 'text-[#2962ff] font-semibold bg-[#e3effd]/50' : ''
+                  }`}
+                >
+                  <Grid3X3 size={15} />
+                  <span>6 khung (Lưới 3x2)</span>
                 </button>
 
                 <div className="border-t border-[#e0e3eb] my-1.5" />
@@ -867,7 +980,7 @@ export default function TradingChart() {
 
           <button
             title="Hoàn tác hình vừa vẽ (Ctrl+Z)"
-            onClick={() => setUndoSignal((n) => n + 1)}
+            onClick={handleUndoDrawing}
             className="p-2 rounded hover:bg-[#f0f3fa] text-[#131722] cursor-pointer"
           >
             <Undo2 size={17} strokeWidth={1.75} />
@@ -875,8 +988,8 @@ export default function TradingChart() {
 
           <div className="mt-auto">
             <button
-              title="Xóa hình vẽ trên khung đang chọn"
-              onClick={() => setClearSignal((n) => n + 1)}
+              title="Xóa tất cả hình vẽ trên mọi khung"
+              onClick={handleClearDrawings}
               className="p-2 rounded hover:bg-[#f0f3fa] text-[#131722] cursor-pointer"
             >
               <Trash2 size={17} strokeWidth={1.75} />
@@ -911,6 +1024,12 @@ export default function TradingChart() {
             {layout === '4' && (
               <div className="grid grid-cols-2 grid-rows-2 w-full h-full">
                 {[0, 1, 2, 3].map((idx) => renderPane(idx, true))}
+              </div>
+            )}
+
+            {layout === '6' && (
+              <div className="grid grid-cols-3 grid-rows-2 w-full h-full">
+                {[0, 1, 2, 3, 4, 5].map((idx) => renderPane(idx, true))}
               </div>
             )}
           </main>
