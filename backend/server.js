@@ -18,6 +18,15 @@ let mt5Socket = null;
 const pendingRequests = new Map();
 let requestCounter = 0;
 
+// Chuẩn hóa mã symbol từ broker (VD: BTCUSDc, BTCUSD.sml -> BTCUSD)
+function normalizeSymbol(rawSymbol) {
+  if (!rawSymbol) return 'XAUUSD';
+  return rawSymbol
+    .toUpperCase()
+    .replace(/(\.SML|\.RAW|\.PRO|\.ECN|_I)$/i, '')
+    .replace(/([A-Z]{6})[CM]$/i, '$1');
+}
+
 // Bộ nhớ lưu nến giây (5s, 15s, 30s) tổng hợp từ luồng tick MT5
 const SECOND_TIMEFRAMES = {
   '5s': 5,
@@ -80,7 +89,7 @@ const tcpServer = net.createServer((socket) => {
         const msg = JSON.parse(line);
 
         if (msg.type === 'TICK') {
-          const sym = msg.symbol || 'XAUUSD';
+          const sym = normalizeSymbol(msg.symbol);
           const price = Number(msg.close ?? msg.price);
           const nowSec = Math.floor(Date.now() / 1000);
           updateSecondCandles(sym, nowSec, price);
@@ -124,7 +133,7 @@ tcpServer.listen(TCP_PORT, () => {
 
 // 2. REST API CUNG CẤP LỊCH SỬ NẾN CHO REACT
 app.get('/api/candles', async (req, res) => {
-  const symbol = req.query.symbol || 'XAUUSD';
+  const symbol = normalizeSymbol(req.query.symbol);
   const timeframe = req.query.timeframe || '15m';
   const endTime = Number(req.query.endTime || 0);
   const count = Number(req.query.count || 300);
@@ -142,7 +151,6 @@ app.get('/api/candles', async (req, res) => {
   }
 
   const reqId = `req_${++requestCounter}_${Date.now()}`;
-  // Gửi đúng định dạng dấu gạch đứng mà MQL5 đang tách chuỗi
   const command = `GET_HISTORY|${reqId}|${symbol}|${timeframe}|${endTime}|${count}\n`;
 
   const responsePromise = new Promise((resolve) => {
