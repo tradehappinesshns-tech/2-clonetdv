@@ -448,7 +448,7 @@ export default function TradingChart() {
           targetIdx = full.findIndex((c) => Number(c.time) === clickedTime);
         }
         if (targetIdx < 0) {
-          const logical = chart.timeScale().coordinateToLogical(param.x);
+          const logical = chart.timeScale().coordinateToLogical(param.point.x);
           if (logical !== null) {
             targetIdx = Math.max(0, Math.min(Math.round(logical), full.length - 1));
           }
