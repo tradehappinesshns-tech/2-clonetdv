@@ -514,6 +514,19 @@ export default function ChartPane({
   useEffect(() => {
     if (!chartContainerRef.current) return;
 
+    const formatUtc7 = (unixSec: number, withSeconds = false, dateOnly = false) => {
+      const d = new Date((unixSec + 7 * 3600) * 1000);
+      const dd = String(d.getUTCDate()).padStart(2, '0');
+      const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+      const hh = String(d.getUTCHours()).padStart(2, '0');
+      const min = String(d.getUTCMinutes()).padStart(2, '0');
+      const sec = String(d.getUTCSeconds()).padStart(2, '0');
+
+      if (dateOnly) return `${dd}/${mm}`;
+      if (withSeconds) return `${hh}:${min}:${sec}`;
+      return `${hh}:${min}`;
+    };
+
     const chart = createChart(chartContainerRef.current, {
       layout: {
         background: { type: ColorType.Solid, color: '#ffffff' },
@@ -521,6 +534,16 @@ export default function ChartPane({
         fontFamily:
           '-apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif',
         attributionLogo: false,
+      },
+      localization: {
+        timeFormatter: (time: Time) => {
+          const t = Number(time);
+          const d = new Date((t + 7 * 3600) * 1000);
+          const dd = String(d.getUTCDate()).padStart(2, '0');
+          const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+          const timeStr = formatUtc7(t, SECOND_TFS.has(timeframeRef.current), false);
+          return `${dd}/${mm} ${timeStr}`;
+        },
       },
       grid: {
         vertLines: { color: '#f0f3fa' },
@@ -537,6 +560,13 @@ export default function ChartPane({
         borderColor: '#e0e3eb',
         timeVisible: true,
         secondsVisible: SECOND_TFS.has(timeframeRef.current),
+        tickMarkFormatter: (time: Time, tickMarkType: number) => {
+          const t = Number(time);
+          if (tickMarkType <= 2) {
+            return formatUtc7(t, false, true);
+          }
+          return formatUtc7(t, SECOND_TFS.has(timeframeRef.current), false);
+        },
       },
     });
 
