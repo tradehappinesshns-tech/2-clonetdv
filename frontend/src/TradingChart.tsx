@@ -103,7 +103,8 @@ export default function TradingChart() {
   const [showChartTypeMenu, setShowChartTypeMenu] = useState(false);
   const [showIndicatorsMenu, setShowIndicatorsMenu] = useState(false);
 
-  // Chỉ báo SMC tích hợp sẵn
+  // Các chỉ báo tích hợp độc lập
+  const [showBollingerBands, setShowBollingerBands] = useState(true);
   const [showOrderBlocks, setShowOrderBlocks] = useState(false);
 
   // State đồng bộ Bar Replay cho tất cả khung
@@ -129,7 +130,6 @@ export default function TradingChart() {
 
   const activePane = panes[activePaneIndex] || panes[0];
 
-  // Tìm khung có chu kỳ nhỏ nhất đang hiển thị để làm đồng hồ chính (Driver) cho Bar Replay
   const visiblePaneCount =
     layout === '1' ? 1 : layout === '2v' || layout === '2h' ? 2 : layout === '3r' ? 3 : 4;
 
@@ -285,6 +285,7 @@ export default function TradingChart() {
       syncedTime={layout === '1' ? null : syncedTime}
       pineScripts={pineScripts}
       showOrderBlocks={showOrderBlocks}
+      showBollingerBands={showBollingerBands}
       replayMode={replayMode}
       replayCurrentTime={replayCurrentTime}
       isReplayDriver={idx === replayDriverIndex}
@@ -468,7 +469,9 @@ export default function TradingChart() {
           <button
             onClick={() => setShowIndicatorsMenu((v) => !v)}
             className={`flex items-center gap-1 px-2 py-1 rounded cursor-pointer ${
-              showOrderBlocks ? 'bg-[#e3effd] text-[#2962ff] font-medium' : 'hover:bg-[#f0f3fa]'
+              showBollingerBands || showOrderBlocks
+                ? 'bg-[#e3effd] text-[#2962ff] font-medium'
+                : 'hover:bg-[#f0f3fa]'
             }`}
           >
             <SlidersHorizontal size={15} />
@@ -477,16 +480,30 @@ export default function TradingChart() {
           </button>
 
           {showIndicatorsMenu && (
-            <div className="absolute top-8 left-0 w-64 bg-white border border-[#e0e3eb] rounded-md shadow-xl py-1.5 z-50 text-xs">
+            <div className="absolute top-8 left-0 w-68 bg-white border border-[#e0e3eb] rounded-md shadow-xl py-1.5 z-50 text-xs">
               <div className="px-3 py-1 text-[10px] font-semibold text-gray-400 tracking-wider">
-                SMART MONEY CONCEPTS (SMC)
+                CHỈ BÁO TÍCH HỢP
               </div>
+
               <button
-                onClick={() => {
-                  setShowOrderBlocks((v) => !v);
-                  setShowIndicatorsMenu(false);
-                }}
-                className="w-full text-left px-3 py-1.5 hover:bg-[#f0f3fa] flex items-center justify-between font-medium"
+                onClick={() => setShowBollingerBands((v) => !v)}
+                className="w-full text-left px-3 py-1.5 hover:bg-[#f0f3fa] flex items-center justify-between font-medium cursor-pointer"
+              >
+                <span>Dual Bollinger Bands (21, 2.0 & 3.0)</span>
+                <span
+                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                    showBollingerBands
+                      ? 'bg-emerald-100 text-emerald-700'
+                      : 'bg-gray-100 text-gray-500'
+                  }`}
+                >
+                  {showBollingerBands ? 'BẬT' : 'TẮT'}
+                </span>
+              </button>
+
+              <button
+                onClick={() => setShowOrderBlocks((v) => !v)}
+                className="w-full text-left px-3 py-1.5 hover:bg-[#f0f3fa] flex items-center justify-between font-medium cursor-pointer"
               >
                 <span>Order Block Detector [LuxAlgo]</span>
                 <span

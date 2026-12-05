@@ -25,6 +25,7 @@ import {
 } from './DrawingPrimitive';
 import { compileAndRunPine } from './pineCompiler';
 import { LuxOrderBlockPrimitive } from './OrderBlockIndicator';
+import { DualBollingerBandsManager } from './BollingerBandsIndicator';
 
 export const TF_SECONDS: Record<string, number> = {
   '5s': 5,
@@ -72,6 +73,7 @@ export interface ChartPaneProps {
   syncedTime: number | null;
   pineScripts: ActivePineScript[];
   showOrderBlocks: boolean;
+  showBollingerBands: boolean;
   // Shared Multi-TF Replay Props
   replayMode: ReplayMode;
   replayCurrentTime: number | null;
@@ -142,6 +144,7 @@ export default function ChartPane({
   syncedTime,
   pineScripts,
   showOrderBlocks,
+  showBollingerBands,
   replayMode,
   replayCurrentTime,
   isReplayDriver,
@@ -167,9 +170,11 @@ export default function ChartPane({
   const chartRef = useRef<IChartApi | null>(null);
   const candleSeriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const lineSeriesRef = useRef<ISeriesApi<'Line'> | null>(null);
+
   const pineSeriesListRef = useRef<ISeriesApi<'Line'>[]>([]);
   const drawingPrimitiveRef = useRef<ChartDrawingPrimitive | null>(null);
   const obPrimitiveRef = useRef<LuxOrderBlockPrimitive | null>(null);
+  const bbManagerRef = useRef<DualBollingerBandsManager | null>(null);
 
   const fullCandlesRef = useRef<CandlestickData<Time>[]>([]);
   const candlesDataRef = useRef<CandlestickData<Time>[]>([]);
@@ -183,7 +188,6 @@ export default function ChartPane({
   const firstPointRef = useRef<ChartPoint | null>(null);
   const pineScriptsRef = useRef<ActivePineScript[]>(pineScripts);
 
-  // Shared Replay Refs
   const replayModeRef = useRef<ReplayMode>(replayMode);
   const replayCurrentTimeRef = useRef<number | null>(replayCurrentTime);
   const isReplayDriverRef = useRef<boolean>(isReplayDriver);
@@ -224,7 +228,10 @@ export default function ChartPane({
     obPrimitiveRef.current?.setOptions(showOrderBlocks, 5);
   }, [showOrderBlocks]);
 
-  // Tính toán & vẽ lại toàn bộ Pine Script đang bật lên chart
+  useEffect(() => {
+    bbManagerRef.current?.setEnabled(showBollingerBands, candlesDataRef.current);
+  }, [showBollingerBands]);
+
   const recomputePineIndicators = (scripts = pineScriptsRef.current) => {
     const chart = chartRef.current;
     if (!chart) return;
@@ -286,7 +293,6 @@ export default function ChartPane({
     }
   }, [screenshotSignal]);
 
-  // Đồng bộ đường gióng thời gian giữa các khung
   useEffect(() => {
     if (!syncLineRef.current || !chartRef.current) return;
     if (!syncCrosshair || isActive || syncedTime === null) {
@@ -311,9 +317,9 @@ export default function ChartPane({
     }
 
     const x = chartRef.current.timeScale().timeToCoordinate(closest.time);
-    if (x !== null && x >= 0) {
+    if (x !== null && Number(x) >= 0) {
       syncLineRef.current.style.display = 'block';
-      syncLineRef.current.style.transform = `translateX(${x}px)`;
+      syncLineRef.current.style.transform = `translateX(${Number(x)}px)`;
     } else {
       syncLineRef.current.style.display = 'none';
     }
@@ -325,12 +331,16 @@ export default function ChartPane({
     lineSeriesRef.current?.setData(
       visibleData.map((c) => ({ time: c.time, value: c.close }))
     );
+
+    bbManagerRef.current?.update(visibleData);
+
     if (visibleData.length > 0) {
       const last = visibleData[visibleData.length - 1];
       setOhlc({ o: last.open, h: last.high, l: last.low, c: last.close });
     } else {
       setOhlc(null);
     }
+
     recomputePineIndicators();
   };
 
@@ -343,7 +353,6 @@ export default function ChartPane({
     }
   };
 
-  // Cắt và cập nhật nến của khung này theo mốc thời gian chung (Multi-TF Replay Sync)
   const applyReplayTimestamp = (targetTs: number) => {
     const full = fullCandlesRef.current;
     if (full.length === 0) return;
@@ -359,7 +368,6 @@ export default function ChartPane({
     setReplayProgress({ current: sliced.length, total: full.length });
   };
 
-  // Lắng nghe thay đổi trạng thái Replay từ TradingChart
   useEffect(() => {
     replayModeRef.current = replayMode;
     isReplayDriverRef.current = isReplayDriver;
@@ -377,7 +385,6 @@ export default function ChartPane({
     }
   }, [replayMode, isReplayDriver]);
 
-  // Khi mốc thời gian Replay chung thay đổi -> Mọi khung đều cập nhật theo
   useEffect(() => {
     replayCurrentTimeRef.current = replayCurrentTime;
     if (replayMode === 'active' && replayCurrentTime !== null) {
@@ -385,7 +392,6 @@ export default function ChartPane({
     }
   }, [replayCurrentTime, replayMode]);
 
-  // Hàm tiến 1 nhịp cho khung thời gian nhỏ nhất (Driver)
   const stepDriverForward = () => {
     const full = fullCandlesRef.current;
     const curTs = replayCurrentTimeRef.current;
@@ -406,7 +412,6 @@ export default function ChartPane({
     onReplayTimeAdvance(Number(nextCandle.time));
   };
 
-  // Bộ đếm Auto-Play chạy trên khung nhỏ nhất (Driver) và phát thời gian sang các khung khác
   useEffect(() => {
     if (replayTimerRef.current !== null) {
       window.clearInterval(replayTimerRef.current);
@@ -426,7 +431,11 @@ export default function ChartPane({
     };
   }, [replayMode, isReplayPlaying, isReplayDriver, replaySpeed]);
 
-  const fetchCandles = async (sym: string, tf: string, endTime?: number) => {
+  const fetchCandles = async (
+    sym: string,
+    tf: string,
+    endTime?: number
+  ): Promise<CandlestickData<Time>[]> => {
     try {
       const url = new URL(`${API_BASE_URL}/api/candles`);
       url.searchParams.set('symbol', sym);
@@ -457,7 +466,8 @@ export default function ChartPane({
       layout: {
         background: { type: ColorType.Solid, color: '#ffffff' },
         textColor: '#131722',
-        fontFamily: '-apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif',
+        fontFamily:
+          '-apple-system, BlinkMacSystemFont, "Trebuchet MS", Roboto, Ubuntu, sans-serif',
         attributionLogo: false,
       },
       grid: {
@@ -492,11 +502,25 @@ export default function ChartPane({
       visible: false,
     });
 
+    // Khởi tạo Dual Bollinger Bands (21, 2.0 & 21, 3.0)
+    const bbManager = new DualBollingerBandsManager(chart, {
+      enabled: showBollingerBands,
+      length1: 21,
+      mult1: 2.0,
+      offset1: 0,
+      length2: 21,
+      mult2: 3.0,
+      offset2: 0,
+    });
+    bbManagerRef.current = bbManager;
+
+    // Gắn LuxAlgo Order Block Primitive
     const obPrimitive = new LuxOrderBlockPrimitive(() => candlesDataRef.current);
     obPrimitive.setOptions(showOrderBlocks, 5);
     candleSeries.attachPrimitive(obPrimitive);
     obPrimitiveRef.current = obPrimitive;
 
+    // Gắn bộ công cụ vẽ tay
     const drawingPrimitive = new ChartDrawingPrimitive(() => candlesDataRef.current);
     candleSeries.attachPrimitive(drawingPrimitive);
     drawingPrimitiveRef.current = drawingPrimitive;
@@ -535,7 +559,6 @@ export default function ChartPane({
       onSelectPane();
       if (!param.point) return;
 
-      // Chế độ chọn điểm cắt Bar Replay đồng bộ tất cả khung
       if (replayModeRef.current === 'selecting') {
         const full = fullCandlesRef.current;
         if (full.length === 0) return;
@@ -690,6 +713,7 @@ export default function ChartPane({
         window.clearInterval(replayTimerRef.current);
       }
       resizeObserver.disconnect();
+      bbManager.destroy();
       pineSeriesListRef.current = [];
       chart.remove();
     };
@@ -778,7 +802,7 @@ export default function ChartPane({
 
           if (lastCandle && Number(lastCandle.time) === Number(candleTime)) {
             const updated: CandlestickData<Time> = {
-              ...lastCandle,
+              time: candleTime,
               open: lastCandle.open,
               high: Math.max(lastCandle.high, high),
               low: Math.min(lastCandle.low, low),
@@ -790,6 +814,7 @@ export default function ChartPane({
               candlesDataRef.current[candlesDataRef.current.length - 1] = updated;
               candleSeriesRef.current.update(updated);
               lineSeriesRef.current?.update({ time: candleTime, value: close });
+              bbManagerRef.current?.update(candlesDataRef.current);
               setOhlc({ o: updated.open, h: updated.high, l: updated.low, c: updated.close });
               if (pineScriptsRef.current.some((s) => s.visible)) {
                 recomputePineIndicators();
@@ -806,13 +831,7 @@ export default function ChartPane({
             full.push(newCandle);
 
             if (replayModeRef.current === 'off') {
-              candlesDataRef.current.push(newCandle);
-              candleSeriesRef.current.update(newCandle);
-              lineSeriesRef.current?.update({ time: candleTime, value: close });
-              setOhlc({ o: open, h: high, l: low, c: close });
-              if (pineScriptsRef.current.some((s) => s.visible)) {
-                recomputePineIndicators();
-              }
+              renderVisibleCandles([...full]);
             }
 
             if (!isSecondTf) {
@@ -851,14 +870,12 @@ export default function ChartPane({
           : ''
       }`}
     >
-      {/* Đường gióng dọc đồng bộ giữa các khung thời gian */}
       <div
         ref={syncLineRef}
         style={{ display: 'none' }}
         className="pointer-events-none absolute top-0 bottom-0 left-0 w-[1px] border-l border-dashed border-[#2962ff]/70 z-20"
       />
 
-      {/* Vạch xanh dọc chọn điểm cắt Bar Replay */}
       <div
         ref={replayCutLineRef}
         style={{ display: 'none' }}
@@ -869,9 +886,8 @@ export default function ChartPane({
         </div>
       </div>
 
-      {/* Header OHLC + Danh sách chỉ báo đang chạy */}
       <div className="absolute top-2.5 left-3 z-10 flex flex-col gap-0.5">
-        <div className="pointer-events-none flex items-center gap-1.5 text-xs">
+        <div className="pointer-events-none flex items-center gap-1.5 text-xs flex-wrap">
           <span className="font-semibold text-[#131722]">
             {symbol === 'XAUUSD' ? 'Gold Spot / U.S. Dollar' : symbol}
           </span>
@@ -886,6 +902,11 @@ export default function ChartPane({
           {SECOND_TFS.has(timeframe) && (
             <span className="text-[10px] bg-amber-100 text-amber-800 px-1.5 rounded font-medium">
               Seconds
+            </span>
+          )}
+          {showBollingerBands && (
+            <span className="text-[10px] bg-sky-100 text-sky-800 px-1.5 rounded font-semibold">
+              BB (21, 2/3)
             </span>
           )}
           {showOrderBlocks && (
@@ -909,7 +930,6 @@ export default function ChartPane({
           </div>
         )}
 
-        {/* Legend các chỉ báo Pine Script */}
         {pineScripts.length > 0 && (
           <div className="flex flex-col gap-0.5 mt-0.5">
             {pineScripts.map((script) => (
@@ -946,7 +966,6 @@ export default function ChartPane({
         )}
       </div>
 
-      {/* Logo cá nhân thay thế icon TV */}
       <div className="pointer-events-none absolute bottom-8 left-3 z-10 flex items-center gap-1.5 opacity-60">
         <div className="w-5 h-5 rounded bg-[#131722] text-white font-black text-[10px] flex items-center justify-center tracking-tighter">
           IS
@@ -958,7 +977,6 @@ export default function ChartPane({
 
       <div ref={chartContainerRef} className="w-full h-full" />
 
-      {/* Thanh điều khiển Bar Replay hiển thị trên khung nhỏ nhất (Driver) */}
       {replayMode === 'active' && isReplayDriver && (
         <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-30 bg-white border border-[#e0e3eb] shadow-xl rounded-lg px-2.5 py-1 flex items-center gap-1.5 text-xs">
           <button
