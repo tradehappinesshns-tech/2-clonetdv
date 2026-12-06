@@ -17,6 +17,7 @@ import {
   SkipForward,
   Scissors,
   X,
+  Trash2,
 } from 'lucide-react';
 import {
   ChartDrawingPrimitive,
@@ -79,7 +80,11 @@ export interface ChartPaneProps {
   magnetEnabled: boolean;
   drawingsVisible: boolean;
   sharedShapes: DrawingShape[];
+  selectedShapeId: string | null;
+  onSelectShape: (id: string | null) => void;
   onAddShape: (shape: DrawingShape) => void;
+  onUpdateShape: (shape: DrawingShape) => void;
+  onDeleteShape: (id: string) => void;
   syncCrosshair: boolean;
   syncedTime: number | null;
   pineScripts: ActivePineScript[];
@@ -141,6 +146,8 @@ function snapPriceToCandle(
   return snapped;
 }
 
+const SHAPE_COLORS = ['#2962ff', '#f23645', '#089981', '#ff9800', '#9c27b0', '#131722'];
+
 export default function ChartPane({
   paneId,
   symbol,
@@ -152,7 +159,11 @@ export default function ChartPane({
   magnetEnabled,
   drawingsVisible,
   sharedShapes,
+  selectedShapeId,
+  onSelectShape,
   onAddShape,
+  onUpdateShape,
+  onDeleteShape,
   syncCrosshair,
   syncedTime,
   pineScripts,
@@ -208,7 +219,18 @@ export default function ChartPane({
   const pineScriptsRef = useRef<ActivePineScript[]>(pineScripts);
   const showVsaRef = useRef<boolean>(showVsaVolume);
   const sharedShapesRef = useRef<DrawingShape[]>(sharedShapes);
+  const selectedShapeIdRef = useRef<string | null>(selectedShapeId);
+  const onSelectShapeRef = useRef(onSelectShape);
   const onAddShapeRef = useRef(onAddShape);
+  const onUpdateShapeRef = useRef(onUpdateShape);
+
+  // State kéo thả chỉnh sửa hình vẽ
+  const dragStateRef = useRef<{
+    shapeId: string;
+    handle: 'p1' | 'p2' | 'body';
+    startPoint: ChartPoint;
+    origShape: DrawingShape;
+  } | null>(null);
 
   const replayModeRef = useRef<ReplayMode>(replayMode);
   const replayCurrentTimeRef = useRef<number | null>(replayCurrentTime);
@@ -219,6 +241,7 @@ export default function ChartPane({
 
   const [replayProgress, setReplayProgress] = useState({ current: 0, total: 0 });
   const [ohlc, setOhlc] = useState<{ o: number; h: number; l: number; c: number } | null>(null);
+  const [hoveringShape, setHoveringShape] = useState(false);
 
   useEffect(() => {
     symbolRef.current = symbol;
@@ -247,14 +270,20 @@ export default function ChartPane({
   }, [drawingsVisible]);
 
   useEffect(() => {
+    onSelectShapeRef.current = onSelectShape;
     onAddShapeRef.current = onAddShape;
-  }, [onAddShape]);
+    onUpdateShapeRef.current = onUpdateShape;
+  }, [onSelectShape, onAddShape, onUpdateShape]);
 
-  // Đồng bộ toàn bộ nét vẽ chung sang primitive của từng khung
   useEffect(() => {
     sharedShapesRef.current = sharedShapes;
     drawingPrimitiveRef.current?.setShapes(sharedShapes);
   }, [sharedShapes]);
+
+  useEffect(() => {
+    selectedShapeIdRef.current = selectedShapeId;
+    drawingPrimitiveRef.current?.setSelectedId(selectedShapeId);
+  }, [selectedShapeId]);
 
   useEffect(() => {
     obPrimitiveRef.current?.setOptions(showOrderBlocks, 5);
@@ -515,7 +544,8 @@ export default function ChartPane({
   };
 
   useEffect(() => {
-    if (!chartContainerRef.current) return;
+    const container = chartContainerRef.current;
+    if (!container) return;
 
     const formatUtc7 = (unixSec: number, withSeconds = false, dateOnly = false) => {
       const d = new Date((unixSec + 7 * 3600) * 1000);
@@ -530,7 +560,7 @@ export default function ChartPane({
       return `${hh}:${min}`;
     };
 
-    const chart = createChart(chartContainerRef.current, {
+    const chart = createChart(container, {
       layout: {
         background: { type: ColorType.Solid, color: '#ffffff' },
         textColor: '#131722',
@@ -587,7 +617,6 @@ export default function ChartPane({
       visible: false,
     });
 
-    // Khởi tạo Dual Bollinger Bands (21, 2.0 & 21, 3.0)
     const bbManager = new DualBollingerBandsManager(chart, {
       enabled: showBollingerBands,
       length1: 21,
@@ -599,19 +628,16 @@ export default function ChartPane({
     });
     bbManagerRef.current = bbManager;
 
-    // Gắn Asian / London / NY Session Range Primitive
     const asianRangePrimitive = new AsianRangePrimitive(() => candlesDataRef.current);
     asianRangePrimitive.setEnabled(showAsianRange);
     candleSeries.attachPrimitive(asianRangePrimitive);
     asianRangePrimitiveRef.current = asianRangePrimitive;
 
-    // Gắn SFP (Swing Failure Pattern) Primitive
     const sfpPrimitive = new SfpPrimitive(() => candlesDataRef.current);
     sfpPrimitive.setEnabled(showSfp);
     candleSeries.attachPrimitive(sfpPrimitive);
     sfpPrimitiveRef.current = sfpPrimitive;
 
-    // Gắn 3 Mốc Giờ UTC+7 (8h / 12h30 / 20h30) + Line M1 High/Low
     const timingPrimitive = new TimingPrimitive(
       () => candlesDataRef.current,
       () => m1CandlesRef.current,
@@ -621,15 +647,14 @@ export default function ChartPane({
     candleSeries.attachPrimitive(timingPrimitive);
     timingPrimitiveRef.current = timingPrimitive;
 
-    // Gắn LuxAlgo Order Block Primitive
     const obPrimitive = new LuxOrderBlockPrimitive(() => candlesDataRef.current);
     obPrimitive.setOptions(showOrderBlocks, 5);
     candleSeries.attachPrimitive(obPrimitive);
     obPrimitiveRef.current = obPrimitive;
 
-    // Gắn bộ công cụ vẽ tay (khởi tạo sẵn với danh sách nét vẽ chung)
     const drawingPrimitive = new ChartDrawingPrimitive(() => candlesDataRef.current);
     drawingPrimitive.setShapes(sharedShapesRef.current);
+    drawingPrimitive.setSelectedId(selectedShapeIdRef.current);
     drawingPrimitive.setVisibility(drawingsVisible);
     candleSeries.attachPrimitive(drawingPrimitive);
     drawingPrimitiveRef.current = drawingPrimitive;
@@ -640,7 +665,8 @@ export default function ChartPane({
 
     const resolveChartPoint = (
       point: { x: number; y: number },
-      paramTime?: Time
+      paramTime?: Time,
+      useMagnet = true
     ): ChartPoint | null => {
       const rawPrice = candleSeries.coordinateToPrice(point.y);
       if (rawPrice === null) return null;
@@ -657,12 +683,85 @@ export default function ChartPane({
       }
       if (resolvedTime === null) return null;
 
-      const finalPrice = magnetRef.current
-        ? snapPriceToCandle(Number(rawPrice), resolvedTime, candlesDataRef.current)
-        : Number(rawPrice);
+      const finalPrice =
+        useMagnet && magnetRef.current
+          ? snapPriceToCandle(Number(rawPrice), resolvedTime, candlesDataRef.current)
+          : Number(rawPrice);
 
       return { time: resolvedTime, price: finalPrice };
     };
+
+    // Xử lý Mousedown / Mousemove / Mouseup để KÉO THẢ & CHỈNH SỬA hình vẽ đang chọn
+    const handleMouseDown = (e: MouseEvent) => {
+      if (e.button !== 0) return;
+      if (activeToolRef.current !== 'cursor' || replayModeRef.current !== 'off') return;
+
+      const rect = container.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+
+      const hit = drawingPrimitive.hitTestShape(px, py);
+      if (hit) {
+        const shape = sharedShapesRef.current.find((s) => s.id === hit.shapeId);
+        const startPt = resolveChartPoint({ x: px, y: py }, undefined, false);
+        if (shape && startPt) {
+          onSelectShapeRef.current(shape.id);
+          dragStateRef.current = {
+            shapeId: shape.id,
+            handle: hit.handle,
+            startPoint: startPt,
+            origShape: JSON.parse(JSON.stringify(shape)),
+          };
+          chart.applyOptions({ handleScroll: false });
+        }
+      }
+    };
+
+    const handleMouseMove = (e: MouseEvent) => {
+      const drag = dragStateRef.current;
+      if (!drag) return;
+
+      const rect = container.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+      const currentPt = resolveChartPoint({ x: px, y: py }, undefined, drag.handle !== 'body');
+      if (!currentPt) return;
+
+      const { origShape, handle, startPoint } = drag;
+      const updated: DrawingShape = { ...origShape };
+
+      if (handle === 'p1') {
+        updated.p1 = currentPt;
+      } else if (handle === 'p2' && origShape.p2) {
+        updated.p2 = currentPt;
+      } else if (handle === 'body') {
+        const dt = currentPt.time - startPoint.time;
+        const dp = currentPt.price - startPoint.price;
+        updated.p1 = {
+          time: origShape.p1.time + dt,
+          price: origShape.p1.price + dp,
+        };
+        if (origShape.p2) {
+          updated.p2 = {
+            time: origShape.p2.time + dt,
+            price: origShape.p2.price + dp,
+          };
+        }
+      }
+
+      onUpdateShapeRef.current(updated);
+    };
+
+    const handleMouseUp = () => {
+      if (dragStateRef.current) {
+        dragStateRef.current = null;
+        chart.applyOptions({ handleScroll: true });
+      }
+    };
+
+    container.addEventListener('mousedown', handleMouseDown, true);
+    window.addEventListener('mousemove', handleMouseMove);
+    window.addEventListener('mouseup', handleMouseUp);
 
     chart.subscribeClick((param) => {
       onSelectPane();
@@ -689,18 +788,28 @@ export default function ChartPane({
       }
 
       const tool = activeToolRef.current;
-      if (tool === 'cursor') return;
 
-      const clickedPoint = resolveChartPoint(param.point, param.time);
+      // Ở chế độ con trỏ: click trúng hình thì chọn, click ra ngoài thì bỏ chọn
+      if (tool === 'cursor') {
+        const hit = drawingPrimitive.hitTestShape(param.point.x, param.point.y);
+        onSelectShapeRef.current(hit ? hit.shapeId : null);
+        return;
+      }
+
+      const clickedPoint = resolveChartPoint(param.point, param.time, true);
       if (!clickedPoint) return;
 
       if (tool === 'hline' || tool === 'vline') {
-        onAddShapeRef.current({
+        const newShape: DrawingShape = {
           id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           type: tool,
           p1: clickedPoint,
           color: '#2962ff',
-        });
+          lineWidth: 2,
+          lineStyle: tool === 'vline' ? 'dashed' : 'solid',
+        };
+        onAddShapeRef.current(newShape);
+        onSelectShapeRef.current(newShape.id);
         onToolUsed();
         return;
       }
@@ -708,13 +817,16 @@ export default function ChartPane({
       if (tool === 'text') {
         const note = window.prompt('Nhập nội dung ghi chú trên chart:');
         if (note && note.trim()) {
-          onAddShapeRef.current({
+          const newShape: DrawingShape = {
             id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             type: 'text',
             p1: clickedPoint,
             text: note.trim(),
             color: '#131722',
-          });
+            lineWidth: 1,
+          };
+          onAddShapeRef.current(newShape);
+          onSelectShapeRef.current(newShape.id);
         }
         onToolUsed();
         return;
@@ -723,13 +835,17 @@ export default function ChartPane({
       if (!firstPointRef.current) {
         firstPointRef.current = clickedPoint;
       } else {
-        onAddShapeRef.current({
+        const newShape: DrawingShape = {
           id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           type: tool,
           p1: firstPointRef.current,
           p2: clickedPoint,
           color: '#2962ff',
-        });
+          lineWidth: 2,
+          lineStyle: 'solid',
+        };
+        onAddShapeRef.current(newShape);
+        onSelectShapeRef.current(newShape.id);
         firstPointRef.current = null;
         drawingPrimitive.setDraft(null);
         onToolUsed();
@@ -761,6 +877,15 @@ export default function ChartPane({
       }
 
       const tool = activeToolRef.current;
+
+      // Đổi con trỏ thành bàn tay khi rê chuột trúng hình vẽ ở chế độ cursor
+      if (tool === 'cursor' && param.point && replayModeRef.current === 'off') {
+        const hit = drawingPrimitive.hitTestShape(param.point.x, param.point.y);
+        setHoveringShape(Boolean(hit));
+      } else {
+        setHoveringShape(false);
+      }
+
       if (
         tool !== 'cursor' &&
         tool !== 'hline' &&
@@ -769,7 +894,7 @@ export default function ChartPane({
         firstPointRef.current &&
         param.point
       ) {
-        const hoverPoint = resolveChartPoint(param.point, param.time);
+        const hoverPoint = resolveChartPoint(param.point, param.time, true);
         if (hoverPoint) {
           drawingPrimitive.setDraft({
             id: 'draft',
@@ -777,6 +902,8 @@ export default function ChartPane({
             p1: firstPointRef.current,
             p2: hoverPoint,
             color: '#2962ff',
+            lineWidth: 2,
+            lineStyle: 'solid',
           });
         }
       }
@@ -817,9 +944,12 @@ export default function ChartPane({
         }
       }
     });
-    resizeObserver.observe(chartContainerRef.current);
+    resizeObserver.observe(container);
 
     return () => {
+      container.removeEventListener('mousedown', handleMouseDown, true);
+      window.removeEventListener('mousemove', handleMouseMove);
+      window.removeEventListener('mouseup', handleMouseUp);
       if (replayTimerRef.current !== null) {
         window.clearInterval(replayTimerRef.current);
       }
@@ -844,7 +974,6 @@ export default function ChartPane({
       }
     });
 
-    // Tải ngầm nhiều batch dữ liệu M1 để phủ đủ High/Low tại 8h, 12h30, 20h30 cho các ngày trước
     if (timeframe !== '1m' && !SECOND_TFS.has(timeframe)) {
       (async () => {
         let collected: M1BarLite[] = [];
@@ -929,7 +1058,6 @@ export default function ChartPane({
           const low = isSecondTf ? close : Number(msg.low ?? close);
           const vol = Number(msg.volume ?? msg.tick_volume ?? 1);
 
-          // Cập nhật nến M1 cho Timing 8h / 12h30 / 20h30
           const m1BarTime = Math.floor(rawTime / 60) * 60;
           const m1List = m1CandlesRef.current;
           const lastM1 = m1List[m1List.length - 1];
@@ -1013,11 +1141,19 @@ export default function ChartPane({
     };
   }, []);
 
+  const selectedShape = isActive
+    ? sharedShapes.find((s) => s.id === selectedShapeId) || null
+    : null;
+
   return (
     <div
       onMouseDown={onSelectPane}
       className={`relative w-full h-full overflow-hidden bg-white ${
-        activeTool !== 'cursor' || replayMode === 'selecting' ? 'cursor-crosshair' : ''
+        activeTool !== 'cursor' || replayMode === 'selecting'
+          ? 'cursor-crosshair'
+          : hoveringShape
+          ? 'cursor-pointer'
+          : ''
       } ${
         showBorder
           ? isActive
@@ -1041,6 +1177,96 @@ export default function ChartPane({
           Jump all TFs here
         </div>
       </div>
+
+      {/* FLOATING TOOLBAR KHI ĐANG CHỌN 1 HÌNH VẼ (MÀU / ĐỘ ĐẬM / KIỂU NÉT / XÓA) */}
+      {selectedShape && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          className="absolute top-2.5 right-16 z-30 bg-white border border-[#e0e3eb] shadow-lg rounded-lg px-2.5 py-1 flex items-center gap-2 text-xs"
+        >
+          <span className="text-[10px] font-bold uppercase text-gray-500">
+            {selectedShape.type}
+          </span>
+
+          {/* Chọn màu */}
+          <div className="flex items-center gap-1">
+            {SHAPE_COLORS.map((clr) => (
+              <button
+                key={clr}
+                title="Đổi màu"
+                onClick={() => onUpdateShape({ ...selectedShape, color: clr })}
+                style={{ backgroundColor: clr }}
+                className={`w-3.5 h-3.5 rounded-full cursor-pointer transition-transform ${
+                  selectedShape.color === clr ? 'scale-125 ring-2 ring-offset-1 ring-gray-400' : ''
+                }`}
+              />
+            ))}
+          </div>
+
+          <div className="h-3.5 w-[1px] bg-[#e0e3eb]" />
+
+          {/* Chọn độ đậm / độ dày nét (1px -> 4px) */}
+          <div className="flex items-center gap-0.5" title="Độ dày nét">
+            {[1, 2, 3, 4].map((w) => {
+              const currentW = selectedShape.lineWidth ?? 2;
+              return (
+                <button
+                  key={w}
+                  onClick={() => onUpdateShape({ ...selectedShape, lineWidth: w })}
+                  className={`px-1.5 py-0.5 rounded font-mono text-[10px] cursor-pointer ${
+                    currentW === w
+                      ? 'bg-[#e3effd] text-[#2962ff] font-bold'
+                      : 'hover:bg-[#f0f3fa] text-gray-600'
+                  }`}
+                >
+                  {w}px
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="h-3.5 w-[1px] bg-[#e0e3eb]" />
+
+          {/* Chọn kiểu nét (Liền / Đứt / Chấm) */}
+          <div className="flex items-center gap-0.5" title="Kiểu nét vẽ">
+            {(
+              [
+                { id: 'solid', label: '━━', title: 'Nét liền' },
+                { id: 'dashed', label: '╌╌', title: 'Nét đứt' },
+                { id: 'dotted', label: '····', title: 'Nét chấm' },
+              ] as const
+            ).map((st) => {
+              const currentStyle =
+                selectedShape.lineStyle ?? (selectedShape.type === 'vline' ? 'dashed' : 'solid');
+              return (
+                <button
+                  key={st.id}
+                  title={st.title}
+                  onClick={() => onUpdateShape({ ...selectedShape, lineStyle: st.id })}
+                  className={`px-1.5 py-0.5 rounded font-mono text-[11px] leading-none cursor-pointer ${
+                    currentStyle === st.id
+                      ? 'bg-[#e3effd] text-[#2962ff] font-bold'
+                      : 'hover:bg-[#f0f3fa] text-gray-600'
+                  }`}
+                >
+                  {st.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="h-3.5 w-[1px] bg-[#e0e3eb]" />
+
+          <button
+            title="Xóa hình vẽ này (Delete)"
+            onClick={() => onDeleteShape(selectedShape.id)}
+            className="flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-red-50 text-red-600 font-semibold cursor-pointer"
+          >
+            <Trash2 size={13} />
+            <span>Xóa</span>
+          </button>
+        </div>
+      )}
 
       <div className="absolute top-2.5 left-3 z-10 flex flex-col gap-0.5">
         <div className="pointer-events-none flex items-center gap-1.5 text-xs flex-wrap">

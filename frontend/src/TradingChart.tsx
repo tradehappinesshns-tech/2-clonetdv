@@ -111,6 +111,8 @@ export default function TradingChart() {
     }
   });
   const [redoBySymbol, setRedoBySymbol] = useState<Record<string, DrawingShape[]>>({});
+  const [selectedShapeId, setSelectedShapeId] = useState<string | null>(null);
+  const [showTrashMenu, setShowTrashMenu] = useState(false);
 
   useEffect(() => {
     try {
@@ -126,7 +128,6 @@ export default function TradingChart() {
   const [showChartTypeMenu, setShowChartTypeMenu] = useState(false);
   const [showIndicatorsMenu, setShowIndicatorsMenu] = useState(false);
 
-  // Các chỉ báo tích hợp độc lập
   const [showTiming, setShowTiming] = useState(true);
   const [showSfp, setShowSfp] = useState(true);
   const [showAsianRange, setShowAsianRange] = useState(true);
@@ -134,13 +135,11 @@ export default function TradingChart() {
   const [showBollingerBands, setShowBollingerBands] = useState(true);
   const [showOrderBlocks, setShowOrderBlocks] = useState(false);
 
-  // State đồng bộ Bar Replay cho tất cả khung
   const [replayMode, setReplayMode] = useState<ReplayMode>('off');
   const [replayCurrentTime, setReplayCurrentTime] = useState<number | null>(null);
   const [isReplayPlaying, setIsReplayPlaying] = useState<boolean>(false);
   const [replaySpeed, setReplaySpeed] = useState<number>(1);
 
-  // State cho Pine Editor mini
   const [showPineEditor, setShowPineEditor] = useState(false);
   const [pineCode, setPineCode] = useState<string>(PINE_TEMPLATES[0].code);
   const [pineError, setPineError] = useState<string | null>(null);
@@ -155,6 +154,7 @@ export default function TradingChart() {
 
   const activePane = panes[activePaneIndex] || panes[0];
   const currentRedoCount = (redoBySymbol[activePane.symbol] || []).length;
+  const currentShapesCount = (shapesBySymbol[activePane.symbol] || []).length;
 
   const handleAddShapeForSymbol = (sym: string, shape: DrawingShape) => {
     setShapesBySymbol((prev) => ({
@@ -167,6 +167,33 @@ export default function TradingChart() {
     }));
   };
 
+  const handleUpdateShapeForSymbol = (sym: string, updated: DrawingShape) => {
+    setShapesBySymbol((prev) => ({
+      ...prev,
+      [sym]: (prev[sym] || []).map((s) => (s.id === updated.id ? updated : s)),
+    }));
+  };
+
+  const handleDeleteShapeForSymbol = (sym: string, id: string) => {
+    setShapesBySymbol((prev) => {
+      const list = prev[sym] || [];
+      const target = list.find((s) => s.id === id);
+      if (target) {
+        setRedoBySymbol((rPrev) => ({
+          ...rPrev,
+          [sym]: [...(rPrev[sym] || []), target],
+        }));
+      }
+      return {
+        ...prev,
+        [sym]: list.filter((s) => s.id !== id),
+      };
+    });
+    if (selectedShapeId === id) {
+      setSelectedShapeId(null);
+    }
+  };
+
   const handleUndoDrawing = () => {
     const sym = activePane.symbol;
     setShapesBySymbol((prev) => {
@@ -177,6 +204,7 @@ export default function TradingChart() {
         ...rPrev,
         [sym]: [...(rPrev[sym] || []), last],
       }));
+      if (selectedShapeId === last.id) setSelectedShapeId(null);
       return {
         ...prev,
         [sym]: list.slice(0, -1),
@@ -211,6 +239,8 @@ export default function TradingChart() {
       ...prev,
       [sym]: [],
     }));
+    setSelectedShapeId(null);
+    setShowTrashMenu(false);
   };
 
   const getPaneCount = (l: LayoutType) => {
@@ -239,6 +269,7 @@ export default function TradingChart() {
   const handleToggleReplayButton = () => {
     if (replayMode === 'off') {
       setActiveTool('cursor');
+      setSelectedShapeId(null);
       setIsReplayPlaying(false);
       setReplayMode('selecting');
     } else {
@@ -301,6 +332,7 @@ export default function TradingChart() {
 
   const handleSymbolChange = (sym: string) => {
     setPanes((prev) => prev.map((p) => ({ ...p, symbol: sym })));
+    setSelectedShapeId(null);
     setShowSymbolMenu(false);
   };
 
@@ -314,40 +346,49 @@ export default function TradingChart() {
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      const isTyping =
+        document.activeElement?.tagName === 'TEXTAREA' ||
+        document.activeElement?.tagName === 'INPUT';
+
       if (e.key === 'Escape') {
         setActiveTool('cursor');
+        setSelectedShapeId(null);
         setShowSymbolMenu(false);
         setShowTfDropdown(false);
         setShowChartTypeMenu(false);
         setShowLayoutMenu(false);
         setShowIndicatorsMenu(false);
+        setShowTrashMenu(false);
         if (replayMode === 'selecting') {
           setReplayMode('off');
         }
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        if (document.activeElement?.tagName !== 'TEXTAREA') {
-          e.preventDefault();
-          if (e.shiftKey) {
-            handleRedoDrawing();
-          } else {
-            handleUndoDrawing();
-          }
+
+      // Bấm Delete hoặc Backspace để xóa đúng hình vẽ đang chọn
+      if ((e.key === 'Delete' || e.key === 'Backspace') && !isTyping && selectedShapeId) {
+        e.preventDefault();
+        handleDeleteShapeForSymbol(activePane.symbol, selectedShapeId);
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !isTyping) {
+        e.preventDefault();
+        if (e.shiftKey) {
+          handleRedoDrawing();
+        } else {
+          handleUndoDrawing();
         }
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
-        if (document.activeElement?.tagName !== 'TEXTAREA') {
-          e.preventDefault();
-          handleRedoDrawing();
-        }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' && !isTyping) {
+        e.preventDefault();
+        handleRedoDrawing();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [replayMode, activePane.symbol]);
+  }, [replayMode, activePane.symbol, selectedShapeId]);
 
   const drawingTools = [
-    { id: 'cursor' as DrawingTool, icon: Crosshair, title: 'Con trỏ' },
+    { id: 'cursor' as DrawingTool, icon: Crosshair, title: 'Con trỏ (Click chọn & kéo sửa hình)' },
     { id: 'trendline' as DrawingTool, icon: Slash, title: 'Đường xu hướng (Trend Line)' },
     { id: 'ray' as DrawingTool, icon: TrendingUp, title: 'Tia phóng thẳng (Ray)' },
     { id: 'arrow' as DrawingTool, icon: MoveUpRight, title: 'Mũi tên (Arrow)' },
@@ -385,7 +426,11 @@ export default function TradingChart() {
         magnetEnabled={magnetEnabled}
         drawingsVisible={drawingsVisible}
         sharedShapes={shapesBySymbol[paneSym] || []}
+        selectedShapeId={selectedShapeId}
+        onSelectShape={setSelectedShapeId}
         onAddShape={(shape) => handleAddShapeForSymbol(paneSym, shape)}
+        onUpdateShape={(shape) => handleUpdateShapeForSymbol(paneSym, shape)}
+        onDeleteShape={(id) => handleDeleteShapeForSymbol(paneSym, id)}
         syncCrosshair={layout === '1' ? false : syncCrosshair}
         syncedTime={layout === '1' ? null : syncedTime}
         pineScripts={pineScripts}
@@ -946,7 +991,10 @@ export default function TradingChart() {
               <button
                 key={tool.id}
                 title={tool.title}
-                onClick={() => setActiveTool(tool.id)}
+                onClick={() => {
+                  setActiveTool(tool.id);
+                  if (tool.id !== 'cursor') setSelectedShapeId(null);
+                }}
                 className={`p-2 rounded hover:bg-[#f0f3fa] cursor-pointer ${
                   activeTool === tool.id ? 'text-[#2962ff] bg-[#e3effd]' : 'text-[#131722]'
                 }`}
@@ -986,14 +1034,61 @@ export default function TradingChart() {
             <Undo2 size={17} strokeWidth={1.75} />
           </button>
 
-          <div className="mt-auto">
+          {/* NÚT THÙNG RÁC THÔNG MINH */}
+          <div className="relative mt-auto">
             <button
-              title="Xóa tất cả hình vẽ trên mọi khung"
-              onClick={handleClearDrawings}
-              className="p-2 rounded hover:bg-[#f0f3fa] text-[#131722] cursor-pointer"
+              title={
+                selectedShapeId
+                  ? 'Xóa hình vẽ đang chọn (hoặc mở tùy chọn xóa)'
+                  : 'Tùy chọn xóa hình vẽ'
+              }
+              onClick={() => {
+                if (selectedShapeId) {
+                  handleDeleteShapeForSymbol(activePane.symbol, selectedShapeId);
+                } else {
+                  setShowTrashMenu((v) => !v);
+                }
+              }}
+              className={`p-2 rounded hover:bg-[#f0f3fa] cursor-pointer ${
+                selectedShapeId ? 'text-red-600 bg-red-50' : 'text-[#131722]'
+              }`}
             >
               <Trash2 size={17} strokeWidth={1.75} />
             </button>
+
+            {showTrashMenu && (
+              <div className="fixed left-13 bottom-9 w-52 bg-white border border-[#e0e3eb] rounded-md shadow-xl py-1 z-50 text-xs">
+                <button
+                  disabled={!selectedShapeId}
+                  onClick={() => {
+                    if (selectedShapeId) {
+                      handleDeleteShapeForSymbol(activePane.symbol, selectedShapeId);
+                    }
+                    setShowTrashMenu(false);
+                  }}
+                  className={`w-full text-left px-3 py-1.5 flex items-center justify-between ${
+                    selectedShapeId
+                      ? 'hover:bg-red-50 text-red-600 font-medium cursor-pointer'
+                      : 'text-gray-400 cursor-not-allowed'
+                  }`}
+                >
+                  <span>Xóa hình đang chọn</span>
+                  <span className="text-[10px] font-mono">Del</span>
+                </button>
+
+                <button
+                  disabled={currentShapesCount === 0}
+                  onClick={handleClearDrawings}
+                  className={`w-full text-left px-3 py-1.5 flex items-center justify-between ${
+                    currentShapesCount > 0
+                      ? 'hover:bg-red-50 text-red-600 font-medium cursor-pointer'
+                      : 'text-gray-400 cursor-not-allowed'
+                  }`}
+                >
+                  <span>Xóa tất cả ({currentShapesCount})</span>
+                </button>
+              </div>
+            )}
           </div>
         </aside>
 
