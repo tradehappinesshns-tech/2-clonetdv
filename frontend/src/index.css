@@ -7,3 +7,27 @@ html, body, #root {
   height: 100%;
   overflow: hidden;
 }
+
+/* Thanh cuộn ngang siêu mỏng 2px cho Top Navbar */
+.thin-top-scroll::-webkit-scrollbar {
+  height: 2px;
+}
+
+.thin-top-scroll::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.thin-top-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.thin-top-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.45);
+  border-radius: 9999px;
+}
+
+.thin-top-scroll:hover::-webkit-scrollbar-thumb {
+  background-color: rgba(100, 116, 139, 0.8);
+}

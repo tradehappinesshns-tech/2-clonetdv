@@ -434,7 +434,7 @@ class DrawingPaneRenderer implements IPrimitivePaneRenderer {
           }
         }
 
-        // 7. LONG / SHORT POSITION CHUẨN TRADINGVIEW (4 TAY CẦM ĐỘC LẬP + 3 BADGE TÁCH RỜI)
+        // 7. LONG / SHORT POSITION CHUẨN TRADINGVIEW (4 TAY CẦM ĐỘC LẬP + 3 BADGE TÁCH RỜI KHI CHỌN)
         if (shape.type === 'long' || shape.type === 'short') {
           const { isLong, entryPrice, tpPrice, slPrice, rewardDist, riskDist } =
             resolvePositionLevels(shape);
@@ -485,7 +485,7 @@ class DrawingPaneRenderer implements IPrimitivePaneRenderer {
             ctx.lineTo(right, ySl);
             ctx.stroke();
 
-            // 3 Badge tách biệt giống TradingView khi đang chọn hoặc đang kéo vẽ
+            // 3 Badge tách biệt giống TradingView chỉ hiện khi đang chọn hoặc đang kéo vẽ
             if (isSelected || shape.id === 'draft') {
               const tpPct = entryPrice > 0 ? (rewardDist / entryPrice) * 100 : 0;
               const slPct = entryPrice > 0 ? (riskDist / entryPrice) * 100 : 0;
@@ -493,7 +493,7 @@ class DrawingPaneRenderer implements IPrimitivePaneRenderer {
 
               const tpLabel = `Target: ${tpPrice.toFixed(2)} (+${rewardDist.toFixed(2)} / ${tpPct.toFixed(2)}%)`;
               const slLabel = `Stop: ${slPrice.toFixed(2)} (-${riskDist.toFixed(2)} / ${slPct.toFixed(2)}%)`;
-              const midLabel = `${isLong ? 'Long' : 'Short'} · Entry: ${entryPrice.toFixed(2)} · RR 1:${rr}`;
+              const midLabel = `Entry: ${entryPrice.toFixed(2)} · RR 1:${rr}`;
 
               const tpBadgeY = isLong ? yTp - 24 : yTp + 4;
               const slBadgeY = isLong ? ySl + 4 : ySl - 24;
@@ -508,18 +508,6 @@ class DrawingPaneRenderer implements IPrimitivePaneRenderer {
                 midLabel,
                 isLong ? '#089981' : '#f23645'
               );
-            } else {
-              // Khi không chọn: chỉ hiện nhãn gọn nhẹ ngay sát mép trái đường Entry
-              const rr = riskDist > 0 ? (rewardDist / riskDist).toFixed(2) : '0.00';
-              const compactLabel = `${isLong ? 'LONG' : 'SHORT'} 1:${rr}`;
-              ctx.font = 'bold 10px sans-serif';
-              const cw = ctx.measureText(compactLabel).width + 10;
-              ctx.fillStyle = isLong ? 'rgba(8, 153, 129, 0.9)' : 'rgba(242, 54, 69, 0.9)';
-              ctx.beginPath();
-              ctx.roundRect(left + 4, yEntry - 18, cw, 16, 3);
-              ctx.fill();
-              ctx.fillStyle = '#ffffff';
-              ctx.fillText(compactLabel, left + 9, yEntry - 7);
             }
 
             // 4 tay cầm vuông bo góc chuẩn TradingView:

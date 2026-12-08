@@ -1177,13 +1177,12 @@ export default function TradingChart() {
 
   return (
     <div className="flex flex-col h-screen w-screen bg-white text-[#131722] select-none overflow-hidden">
-      {/* TOP NAVBAR (HỖ TRỢ SCROLL NGANG BẰNG CON LĂN CHUỘT) */}
+      {/* TOP NAVBAR (HỖ TRỢ SCROLL NGANG MỎNG BẰNG CON LĂN CHUỘT) */}
       <header className="relative h-[38px] border-b border-[#e0e3eb] bg-white z-30 shrink-0">
         <div
           ref={topNavRef}
           onWheel={handleTopNavWheel}
-          style={{ scrollbarWidth: 'thin' }}
-          className={`h-full w-full flex items-center px-2 gap-1 text-[13px] whitespace-nowrap ${
+          className={`thin-top-scroll h-full w-full flex items-center px-2 gap-1 text-[13px] whitespace-nowrap ${
             hasOpenTopMenu ? 'overflow-visible' : 'overflow-x-auto overflow-y-hidden'
           }`}
         >
