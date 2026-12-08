@@ -116,10 +116,14 @@ export interface ChartPaneProps {
   onReplaySelectRequest: () => void;
   onReplayExit: () => void;
   screenshotSignal: number;
+  pickingLimitPrice?: boolean;
+  onPickLimitPrice?: (price: number) => void;
   onSelectPane: () => void;
   onToolUsed: () => void;
   onCrosshairTimeChange: (time: number | null) => void;
   onWsStatusChange?: (connected: boolean) => void;
+  onMt5AccountSync?: (info: { login: string | null; server: string | null }) => void;
+  onOrderResultMessage?: (msg: any) => void;
   onTogglePineScript: (id: string) => void;
   onRemovePineScript: (id: string) => void;
 }
@@ -205,10 +209,14 @@ export default function ChartPane({
   onReplaySelectRequest,
   onReplayExit,
   screenshotSignal,
+  pickingLimitPrice = false,
+  onPickLimitPrice,
   onSelectPane,
   onToolUsed,
   onCrosshairTimeChange,
   onWsStatusChange,
+  onMt5AccountSync,
+  onOrderResultMessage,
   onTogglePineScript,
   onRemovePineScript,
 }: ChartPaneProps) {
@@ -236,6 +244,10 @@ export default function ChartPane({
   const isActiveRef = useRef(isActive);
   const activeToolRef = useRef<DrawingTool>(activeTool);
   const magnetRef = useRef(magnetEnabled);
+  const pickingLimitRef = useRef<boolean>(pickingLimitPrice);
+  const onPickLimitPriceRef = useRef(onPickLimitPrice);
+  const onMt5AccountSyncRef = useRef(onMt5AccountSync);
+  const onOrderResultMessageRef = useRef(onOrderResultMessage);
   const firstPointRef = useRef<ChartPoint | null>(null);
   const pineScriptsRef = useRef<ActivePineScript[]>(pineScripts);
   const showVsaRef = useRef<boolean>(showVsaVolume);
@@ -247,7 +259,7 @@ export default function ChartPane({
 
   const dragStateRef = useRef<{
     shapeId: string;
-    handle: 'p1' | 'p2' | 'body';
+    handle: 'p1' | 'p2' | 'tp' | 'sl' | 'right' | 'body';
     startPoint: ChartPoint;
     origShape: DrawingShape;
   } | null>(null);
@@ -391,6 +403,16 @@ export default function ChartPane({
   useEffect(() => {
     isActiveRef.current = isActive;
   }, [isActive]);
+
+  useEffect(() => {
+    pickingLimitRef.current = pickingLimitPrice;
+  }, [pickingLimitPrice]);
+
+  useEffect(() => {
+    onPickLimitPriceRef.current = onPickLimitPrice;
+    onMt5AccountSyncRef.current = onMt5AccountSync;
+    onOrderResultMessageRef.current = onOrderResultMessage;
+  }, [onPickLimitPrice, onMt5AccountSync, onOrderResultMessage]);
 
   useEffect(() => {
     activeToolRef.current = isActive ? activeTool : 'cursor';
@@ -868,23 +890,43 @@ export default function ChartPane({
 
       const { origShape, handle, startPoint } = drag;
       const updated: DrawingShape = { ...origShape };
+      const isPosTool = origShape.type === 'long' || origShape.type === 'short';
 
       if (handle === 'p1') {
-        updated.p1 = currentPt;
+        if (isPosTool) {
+          updated.p1 = { time: currentPt.time, price: Number(currentPt.price.toFixed(2)) };
+        } else {
+          updated.p1 = currentPt;
+        }
       } else if (handle === 'p2' && origShape.p2) {
         updated.p2 = currentPt;
+      } else if (handle === 'tp' && origShape.p2) {
+        updated.p2 = {
+          time: origShape.p2.time,
+          price: Number(currentPt.price.toFixed(2)),
+        };
+      } else if (handle === 'sl') {
+        updated.slPrice = Number(currentPt.price.toFixed(2));
+      } else if (handle === 'right' && origShape.p2) {
+        updated.p2 = {
+          time: currentPt.time,
+          price: origShape.p2.price,
+        };
       } else if (handle === 'body') {
         const dt = currentPt.time - startPoint.time;
         const dp = currentPt.price - startPoint.price;
         updated.p1 = {
           time: origShape.p1.time + dt,
-          price: origShape.p1.price + dp,
+          price: Number((origShape.p1.price + dp).toFixed(2)),
         };
         if (origShape.p2) {
           updated.p2 = {
             time: origShape.p2.time + dt,
-            price: origShape.p2.price + dp,
+            price: Number((origShape.p2.price + dp).toFixed(2)),
           };
+        }
+        if (origShape.slPrice !== undefined) {
+          updated.slPrice = Number((origShape.slPrice + dp).toFixed(2));
         }
       }
 
@@ -922,6 +964,14 @@ export default function ChartPane({
         }
         if (chosenTime !== null) {
           onReplayCutSelected(chosenTime);
+        }
+        return;
+      }
+
+      if (pickingLimitRef.current && replayModeRef.current === 'off') {
+        const clickedPrice = candleSeries.coordinateToPrice(param.point.y);
+        if (clickedPrice !== null && Number.isFinite(Number(clickedPrice))) {
+          onPickLimitPriceRef.current?.(Number(clickedPrice));
         }
         return;
       }
@@ -966,6 +1016,44 @@ export default function ChartPane({
           onAddShapeRef.current(newShape);
           onSelectShapeRef.current(newShape.id);
         }
+        onToolUsed();
+        return;
+      }
+
+      if (tool === 'long' || tool === 'short') {
+        const isLong = tool === 'long';
+        const tfSec = TF_SECONDS[timeframeRef.current] || 900;
+        const list = candlesDataRef.current;
+
+        let stepPrice = 5;
+        if (list.length > 0) {
+          const recent = list.slice(-30);
+          const hi = Math.max(...recent.map((c) => c.high));
+          const lo = Math.min(...recent.map((c) => c.low));
+          const span = hi - lo;
+          if (span > 0) stepPrice = Number((span * 0.15).toFixed(2)) || 5;
+        }
+
+        const entryPrice = Number(clickedPoint.price.toFixed(2));
+        const slPrice = Number(
+          (isLong ? entryPrice - stepPrice : entryPrice + stepPrice).toFixed(2)
+        );
+        const tpPrice = Number(
+          (isLong ? entryPrice + stepPrice * 2 : entryPrice - stepPrice * 2).toFixed(2)
+        );
+
+        const newShape: DrawingShape = {
+          id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          type: tool,
+          p1: { time: clickedPoint.time, price: entryPrice },
+          p2: { time: clickedPoint.time + tfSec * 15, price: tpPrice },
+          slPrice,
+          color: isLong ? '#089981' : '#f23645',
+          lineWidth: 2,
+          lineStyle: 'solid',
+        };
+        onAddShapeRef.current(newShape);
+        onSelectShapeRef.current(newShape.id);
         onToolUsed();
         return;
       }
@@ -1028,6 +1116,8 @@ export default function ChartPane({
         tool !== 'hline' &&
         tool !== 'vline' &&
         tool !== 'text' &&
+        tool !== 'long' &&
+        tool !== 'short' &&
         firstPointRef.current &&
         param.point
       ) {
@@ -1250,6 +1340,24 @@ export default function ChartPane({
       ws.onmessage = (event) => {
         try {
           const msg = JSON.parse(event.data);
+
+          const rawLogin =
+            msg.mt5Login ?? msg.accountLogin ?? msg.login ?? msg.account?.login ?? null;
+          const hasLogin =
+            rawLogin !== null && rawLogin !== undefined && String(rawLogin).trim() !== '';
+          const rawServer = msg.mt5Server ?? msg.server ?? msg.account?.server ?? null;
+          if (hasLogin || rawServer) {
+            onMt5AccountSyncRef.current?.({
+              login: hasLogin ? String(rawLogin).trim() : null,
+              server: rawServer ? String(rawServer).trim() : null,
+            });
+          }
+
+          if (msg.type === 'ORDER_RESULT') {
+            onOrderResultMessageRef.current?.(msg);
+            return;
+          }
+
           if (msg.type !== 'TICK' || !candleSeriesRef.current) return;
           if (msg.symbol && msg.symbol !== symbolRef.current) return;
 
@@ -1369,7 +1477,7 @@ export default function ChartPane({
       onMouseDown={onSelectPane}
       onContextMenu={handleContextMenu}
       className={`group relative w-full h-full overflow-hidden bg-white ${
-        activeTool !== 'cursor' || replayMode === 'selecting'
+        activeTool !== 'cursor' || replayMode === 'selecting' || pickingLimitPrice
           ? 'cursor-crosshair'
           : hoveringShape
           ? 'cursor-pointer'
@@ -1459,7 +1567,6 @@ export default function ChartPane({
         </div>
       )}
 
-      {/* NÚT PHÓNG TO / THU NHỎ TỪNG KHUNG BIỂU ĐỒ */}
       {onToggleMaximize && (
         <button
           type="button"
@@ -1481,7 +1588,6 @@ export default function ChartPane({
         </button>
       )}
 
-      {/* FLOATING TOOLBAR KHI ĐANG CHỌN 1 HÌNH VẼ */}
       {selectedShape && (
         <div
           onMouseDown={(e) => e.stopPropagation()}
@@ -1581,6 +1687,11 @@ export default function ChartPane({
           >
             {timeframe}
           </span>
+          {pickingLimitPrice && (
+            <span className="text-[10px] bg-blue-600 text-white px-1.5 py-0.5 rounded font-semibold">
+              Click chart chọn giá Limit
+            </span>
+          )}
           {SECOND_TFS.has(timeframe) && (
             <span className="text-[10px] bg-amber-100 text-amber-800 px-1.5 rounded font-medium">
               Seconds

@@ -37,6 +37,7 @@ export interface DrawingShape {
   type: Exclude<DrawingTool, 'cursor'>;
   p1: ChartPoint;
   p2?: ChartPoint;
+  slPrice?: number;
   text?: string;
   color: string;
   lineWidth?: number;
@@ -44,7 +45,7 @@ export interface DrawingShape {
 }
 
 export type HitTarget =
-  | { shapeId: string; handle: 'p1' | 'p2' | 'body' }
+  | { shapeId: string; handle: 'p1' | 'p2' | 'tp' | 'sl' | 'right' | 'body' }
   | null;
 
 const FIB_LEVELS = [
@@ -57,6 +58,40 @@ const FIB_LEVELS = [
   { level: 0.786, color: '#00bcd4' },
   { level: 1, color: '#787b86' },
 ];
+
+export function resolvePositionLevels(shape: DrawingShape): {
+  isLong: boolean;
+  entryPrice: number;
+  tpPrice: number;
+  slPrice: number;
+  rewardDist: number;
+  riskDist: number;
+} {
+  const isLong = shape.type === 'long';
+  const entryPrice = shape.p1.price;
+  const rawTp = shape.p2 ? shape.p2.price : entryPrice;
+  const tpPrice =
+    rawTp === entryPrice ? (isLong ? entryPrice + 10 : entryPrice - 10) : rawTp;
+
+  const rewardDist = Math.abs(tpPrice - entryPrice);
+  const defaultRisk = rewardDist > 0 ? rewardDist / 2 : 5;
+  const slPrice =
+    shape.slPrice !== undefined
+      ? shape.slPrice
+      : isLong
+      ? entryPrice - defaultRisk
+      : entryPrice + defaultRisk;
+  const riskDist = Math.abs(entryPrice - slPrice);
+
+  return {
+    isLong,
+    entryPrice,
+    tpPrice,
+    slPrice,
+    rewardDist,
+    riskDist,
+  };
+}
 
 function applyStrokeStyle(
   ctx: CanvasRenderingContext2D,
@@ -108,6 +143,47 @@ function drawAnchorHandle(ctx: CanvasRenderingContext2D, x: number, y: number) {
   ctx.arc(x, y, 4.5, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
+  ctx.restore();
+}
+
+function drawSquareAnchorHandle(ctx: CanvasRenderingContext2D, x: number, y: number) {
+  ctx.save();
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#ffffff';
+  ctx.strokeStyle = '#2962ff';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(x - 5, y - 5, 10, 10, 2.5);
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawPillBadge(
+  ctx: CanvasRenderingContext2D,
+  centerX: number,
+  topY: number,
+  text: string,
+  bgColor: string,
+  textColor = '#ffffff'
+) {
+  ctx.save();
+  ctx.setLineDash([]);
+  ctx.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Trebuchet MS", sans-serif';
+  const padX = 8;
+  const height = 20;
+  const textW = ctx.measureText(text).width;
+  const boxW = textW + padX * 2;
+  const left = centerX - boxW / 2;
+
+  ctx.fillStyle = bgColor;
+  ctx.beginPath();
+  ctx.roundRect(left, topY, boxW, height, 4);
+  ctx.fill();
+
+  ctx.fillStyle = textColor;
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, left + padX, topY + height / 2 + 0.5);
   ctx.restore();
 }
 
@@ -203,7 +279,7 @@ class DrawingPaneRenderer implements IPrimitivePaneRenderer {
 
         // 3. TEXT GHI CHÚ
         if (shape.type === 'text' && x1 !== null && y1 !== null && shape.text) {
-          const fontSize = 10 + baseWidth * 2; // 12px -> 18px theo độ đậm
+          const fontSize = 10 + baseWidth * 2;
           ctx.font = `bold ${fontSize}px sans-serif`;
           const paddingX = 8;
           const textWidth = ctx.measureText(shape.text).width + paddingX * 2;
@@ -292,7 +368,6 @@ class DrawingPaneRenderer implements IPrimitivePaneRenderer {
           const height = Math.abs(y2 - y1);
           const boxColor = shape.color || '#2962ff';
 
-          // Độ đậm nền tăng nhẹ theo độ dày nét được chọn
           const fillAlpha = Math.min(0.32, 0.1 + baseWidth * 0.04);
           ctx.fillStyle = hexToRgba(boxColor, fillAlpha);
           ctx.strokeStyle = boxColor;
@@ -359,56 +434,101 @@ class DrawingPaneRenderer implements IPrimitivePaneRenderer {
           }
         }
 
-        // 7. LONG / SHORT POSITION (TÍNH TỶ LỆ RR)
+        // 7. LONG / SHORT POSITION CHUẨN TRADINGVIEW (4 TAY CẦM ĐỘC LẬP + 3 BADGE TÁCH RỜI)
         if (shape.type === 'long' || shape.type === 'short') {
-          const isLong = shape.type === 'long';
-          const entryPrice = shape.p1.price;
-          const targetPrice = shape.p2.price;
-
-          const rewardDist = Math.abs(targetPrice - entryPrice);
-          const riskDist = rewardDist > 0 ? rewardDist / 2 : 5;
-          const slPrice = isLong ? entryPrice - riskDist : entryPrice + riskDist;
+          const { isLong, entryPrice, tpPrice, slPrice, rewardDist, riskDist } =
+            resolvePositionLevels(shape);
 
           const yEntry = y1;
-          const yTarget = y2;
+          const yTp = this.series.priceToCoordinate(tpPrice);
           const ySl = this.series.priceToCoordinate(slPrice);
 
-          if (ySl !== null) {
+          if (yTp !== null && ySl !== null) {
             const left = Math.min(x1, x2);
-            const width = Math.max(Math.abs(x2 - x1), 70);
+            const right = Math.max(x1, x2, left + 90);
+            const width = right - left;
+            const centerX = left + width / 2;
 
-            applyStrokeStyle(ctx, lineStyle, strokeWidth);
-
-            const tpTop = Math.min(yEntry, yTarget);
-            const tpHeight = Math.abs(yTarget - yEntry);
-            ctx.fillStyle = 'rgba(8, 153, 129, 0.22)';
-            ctx.strokeStyle = '#089981';
-            ctx.lineWidth = strokeWidth;
+            // Vùng Take Profit (Xanh ngọc)
+            const tpTop = Math.min(yEntry, yTp);
+            const tpHeight = Math.abs(yTp - yEntry);
+            ctx.fillStyle = 'rgba(8, 153, 129, 0.18)';
             ctx.fillRect(left, tpTop, width, tpHeight);
-            ctx.strokeRect(left, tpTop, width, tpHeight);
 
+            // Vùng Stop Loss (Đỏ / Xám đỏ)
             const slTop = Math.min(yEntry, ySl);
             const slHeight = Math.abs(ySl - yEntry);
-            ctx.fillStyle = 'rgba(242, 54, 69, 0.22)';
-            ctx.strokeStyle = '#f23645';
-            ctx.lineWidth = strokeWidth;
+            ctx.fillStyle = 'rgba(242, 54, 69, 0.18)';
             ctx.fillRect(left, slTop, width, slHeight);
-            ctx.strokeRect(left, slTop, width, slHeight);
+
+            // Đường biên Entry nét đứt ngang giữa 2 vùng
+            ctx.strokeStyle = '#787b86';
+            ctx.lineWidth = 1.2;
+            ctx.setLineDash([4, 3]);
+            ctx.beginPath();
+            ctx.moveTo(left, yEntry);
+            ctx.lineTo(right, yEntry);
+            ctx.stroke();
             ctx.setLineDash([]);
 
-            const rr = riskDist > 0 ? (rewardDist / riskDist).toFixed(2) : '0.00';
-            const label = `${isLong ? 'LONG' : 'SHORT'} · RR 1:${rr} (TP: +${rewardDist.toFixed(2)} | SL: -${riskDist.toFixed(2)})`;
-            ctx.font = 'bold 11px sans-serif';
-            const textW = ctx.measureText(label).width + 12;
+            // Đường viền đỉnh TP & đáy SL
+            ctx.strokeStyle = '#089981';
+            ctx.lineWidth = Math.max(1.2, baseWidth * 0.75);
+            ctx.beginPath();
+            ctx.moveTo(left, yTp);
+            ctx.lineTo(right, yTp);
+            ctx.stroke();
 
-            ctx.fillStyle = '#131722';
-            ctx.fillRect(left, yEntry - 10, textW, 20);
-            ctx.fillStyle = '#ffffff';
-            ctx.fillText(label, left + 6, yEntry + 4);
+            ctx.strokeStyle = '#f23645';
+            ctx.beginPath();
+            ctx.moveTo(left, ySl);
+            ctx.lineTo(right, ySl);
+            ctx.stroke();
 
+            // 3 Badge tách biệt giống TradingView khi đang chọn hoặc đang kéo vẽ
+            if (isSelected || shape.id === 'draft') {
+              const tpPct = entryPrice > 0 ? (rewardDist / entryPrice) * 100 : 0;
+              const slPct = entryPrice > 0 ? (riskDist / entryPrice) * 100 : 0;
+              const rr = riskDist > 0 ? (rewardDist / riskDist).toFixed(2) : '0.00';
+
+              const tpLabel = `Target: ${tpPrice.toFixed(2)} (+${rewardDist.toFixed(2)} / ${tpPct.toFixed(2)}%)`;
+              const slLabel = `Stop: ${slPrice.toFixed(2)} (-${riskDist.toFixed(2)} / ${slPct.toFixed(2)}%)`;
+              const midLabel = `${isLong ? 'Long' : 'Short'} · Entry: ${entryPrice.toFixed(2)} · RR 1:${rr}`;
+
+              const tpBadgeY = isLong ? yTp - 24 : yTp + 4;
+              const slBadgeY = isLong ? ySl + 4 : ySl - 24;
+              const midBadgeY = isLong ? yEntry + 5 : yEntry - 25;
+
+              drawPillBadge(ctx, centerX, tpBadgeY, tpLabel, '#089981');
+              drawPillBadge(ctx, centerX, slBadgeY, slLabel, '#131722');
+              drawPillBadge(
+                ctx,
+                centerX,
+                midBadgeY,
+                midLabel,
+                isLong ? '#089981' : '#f23645'
+              );
+            } else {
+              // Khi không chọn: chỉ hiện nhãn gọn nhẹ ngay sát mép trái đường Entry
+              const rr = riskDist > 0 ? (rewardDist / riskDist).toFixed(2) : '0.00';
+              const compactLabel = `${isLong ? 'LONG' : 'SHORT'} 1:${rr}`;
+              ctx.font = 'bold 10px sans-serif';
+              const cw = ctx.measureText(compactLabel).width + 10;
+              ctx.fillStyle = isLong ? 'rgba(8, 153, 129, 0.9)' : 'rgba(242, 54, 69, 0.9)';
+              ctx.beginPath();
+              ctx.roundRect(left + 4, yEntry - 18, cw, 16, 3);
+              ctx.fill();
+              ctx.fillStyle = '#ffffff';
+              ctx.fillText(compactLabel, left + 9, yEntry - 7);
+            }
+
+            // 4 tay cầm vuông bo góc chuẩn TradingView:
+            // 3 tay cầm dọc mép trái (TP, Entry, SL) + 1 tay cầm kéo ngang mép phải Entry
             if (isSelected) {
-              drawAnchorHandle(ctx, x1, y1);
-              drawAnchorHandle(ctx, x2, y2);
+              drawSquareAnchorHandle(ctx, left, yTp);
+              drawSquareAnchorHandle(ctx, left, yEntry);
+              drawSquareAnchorHandle(ctx, left, ySl);
+              drawSquareAnchorHandle(ctx, right, yEntry);
             }
           }
         }
@@ -586,7 +706,7 @@ export class ChartDrawingPrimitive {
 
   hitTestShape(px: number, py: number): HitTarget {
     if (!this.isVisible || !this.chart || !this.series) return null;
-    const TOLERANCE = 8;
+    const TOLERANCE = 9;
 
     for (let i = this.shapes.length - 1; i >= 0; i--) {
       const shape = this.shapes[i];
@@ -620,6 +740,42 @@ export class ChartDrawingPrimitive {
       const y2 = this.series.priceToCoordinate(shape.p2.price);
       if (x2 === null || y2 === null) continue;
 
+      // Hit test riêng cho Long / Short Position (4 tay cầm chuẩn TradingView)
+      if (shape.type === 'long' || shape.type === 'short') {
+        const { tpPrice, slPrice } = resolvePositionLevels(shape);
+        const yEntry = y1;
+        const yTp = this.series.priceToCoordinate(tpPrice);
+        const ySl = this.series.priceToCoordinate(slPrice);
+        if (yTp === null || ySl === null) continue;
+
+        const left = Math.min(x1, x2);
+        const right = Math.max(x1, x2, left + 90);
+
+        // 1. Tay cầm TP (mép trái, đỉnh TP)
+        if (Math.hypot(px - left, py - yTp) <= TOLERANCE + 2) {
+          return { shapeId: shape.id, handle: 'tp' };
+        }
+        // 2. Tay cầm SL (mép trái, đáy SL)
+        if (Math.hypot(px - left, py - ySl) <= TOLERANCE + 2) {
+          return { shapeId: shape.id, handle: 'sl' };
+        }
+        // 3. Tay cầm Entry (mép trái, đường Entry)
+        if (Math.hypot(px - left, py - yEntry) <= TOLERANCE + 2) {
+          return { shapeId: shape.id, handle: 'p1' };
+        }
+        // 4. Tay cầm kéo ngang (mép phải, đường Entry)
+        if (Math.hypot(px - right, py - yEntry) <= TOLERANCE + 2) {
+          return { shapeId: shape.id, handle: 'right' };
+        }
+
+        const top = Math.min(yEntry, yTp, ySl) - 4;
+        const bottom = Math.max(yEntry, yTp, ySl) + 4;
+        if (px >= left - 4 && px <= right + 4 && py >= top && py <= bottom) {
+          return { shapeId: shape.id, handle: 'body' };
+        }
+        continue;
+      }
+
       if (Math.hypot(px - x1, py - y1) <= TOLERANCE + 2) {
         return { shapeId: shape.id, handle: 'p1' };
       }
@@ -640,21 +796,12 @@ export class ChartDrawingPrimitive {
       } else if (
         shape.type === 'box' ||
         shape.type === 'fib' ||
-        shape.type === 'ruler' ||
-        shape.type === 'long' ||
-        shape.type === 'short'
+        shape.type === 'ruler'
       ) {
         const left = Math.min(x1, x2) - 4;
         const right = Math.max(x1, x2, left + 80) + 4;
-        let top = Math.min(y1, y2) - 4;
-        let bottom = Math.max(y1, y2) + 4;
-
-        if (shape.type === 'long' || shape.type === 'short') {
-          const reward = Math.abs(y2 - y1);
-          const risk = reward / 2;
-          top = Math.min(y1, y2, y1 - risk) - 4;
-          bottom = Math.max(y1, y2, y1 + risk) + 4;
-        }
+        const top = Math.min(y1, y2) - 4;
+        const bottom = Math.max(y1, y2) + 4;
 
         if (px >= left && px <= right && py >= top && py <= bottom) {
           return { shapeId: shape.id, handle: 'body' };
