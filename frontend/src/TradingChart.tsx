@@ -38,6 +38,9 @@ import {
   Code2,
   Play,
   X,
+  Save,
+  Check,
+  FolderOpen,
 } from 'lucide-react';
 import { type DrawingTool, type DrawingShape } from './DrawingPrimitive';
 import ChartPane, {
@@ -76,6 +79,8 @@ const EXTRA_TIMEFRAMES = [
 
 const SYMBOLS = ['XAUUSD', 'BTCUSD', 'EURUSD', 'GBPUSD', 'US30'];
 const DRAWINGS_STORAGE_KEY = 'isan_pro_synced_drawings_v1';
+const LAST_TEMPLATE_KEY = 'isan_pro_last_chart_state_v1';
+const SAVED_TEMPLATES_KEY = 'isan_pro_saved_templates_v1';
 
 type LayoutType = '1' | '2v' | '2h' | '3r' | '4' | '6';
 
@@ -85,23 +90,120 @@ interface PaneConfig {
   timeframe: string;
 }
 
+interface ChartTemplateData {
+  layout: LayoutType;
+  syncCrosshair: boolean;
+  panes: PaneConfig[];
+  activePaneIndex: number;
+  chartType: 'candles' | 'hollow' | 'line';
+  indicators: {
+    showTiming: boolean;
+    showSfp: boolean;
+    showAsianRange: boolean;
+    showVsaVolume: boolean;
+    showBollingerBands: boolean;
+    showOrderBlocks: boolean;
+  };
+  pineScripts: ActivePineScript[];
+  magnetEnabled: boolean;
+  drawingsVisible: boolean;
+}
+
+interface NamedChartTemplate {
+  id: string;
+  name: string;
+  updatedAt: number;
+  data: ChartTemplateData;
+}
+
+const DEFAULT_PANES: PaneConfig[] = [
+  { id: 'pane-1', symbol: 'XAUUSD', timeframe: '15s' },
+  { id: 'pane-2', symbol: 'XAUUSD', timeframe: '1m' },
+  { id: 'pane-3', symbol: 'XAUUSD', timeframe: '5m' },
+  { id: 'pane-4', symbol: 'XAUUSD', timeframe: '15m' },
+  { id: 'pane-5', symbol: 'XAUUSD', timeframe: '1h' },
+  { id: 'pane-6', symbol: 'XAUUSD', timeframe: '4h' },
+];
+
+function loadInitialChartState(): ChartTemplateData {
+  try {
+    const raw = localStorage.getItem(LAST_TEMPLATE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        layout: parsed.layout || '1',
+        syncCrosshair: parsed.syncCrosshair ?? true,
+        panes:
+          Array.isArray(parsed.panes) && parsed.panes.length === 6
+            ? parsed.panes
+            : DEFAULT_PANES,
+        activePaneIndex:
+          typeof parsed.activePaneIndex === 'number' ? parsed.activePaneIndex : 0,
+        chartType: parsed.chartType || 'candles',
+        indicators: {
+          showTiming: parsed.indicators?.showTiming ?? true,
+          showSfp: parsed.indicators?.showSfp ?? true,
+          showAsianRange: parsed.indicators?.showAsianRange ?? true,
+          showVsaVolume: parsed.indicators?.showVsaVolume ?? true,
+          showBollingerBands: parsed.indicators?.showBollingerBands ?? true,
+          showOrderBlocks: parsed.indicators?.showOrderBlocks ?? false,
+        },
+        pineScripts: Array.isArray(parsed.pineScripts) ? parsed.pineScripts : [],
+        magnetEnabled: parsed.magnetEnabled ?? false,
+        drawingsVisible: parsed.drawingsVisible ?? true,
+      };
+    }
+  } catch {
+    // ignore corrupted storage
+  }
+
+  return {
+    layout: '1',
+    syncCrosshair: true,
+    panes: DEFAULT_PANES,
+    activePaneIndex: 0,
+    chartType: 'candles',
+    indicators: {
+      showTiming: true,
+      showSfp: true,
+      showAsianRange: true,
+      showVsaVolume: true,
+      showBollingerBands: true,
+      showOrderBlocks: false,
+    },
+    pineScripts: [],
+    magnetEnabled: false,
+    drawingsVisible: true,
+  };
+}
+
 export default function TradingChart() {
-  const [layout, setLayout] = useState<LayoutType>('1');
+  const initialState = useMemo(() => loadInitialChartState(), []);
+
+  const [layout, setLayout] = useState<LayoutType>(initialState.layout);
+  const [maximizedPaneIndex, setMaximizedPaneIndex] = useState<number | null>(null);
   const [showLayoutMenu, setShowLayoutMenu] = useState(false);
-  const [syncCrosshair, setSyncCrosshair] = useState(true);
+  const [syncCrosshair, setSyncCrosshair] = useState(initialState.syncCrosshair);
   const [syncedTime, setSyncedTime] = useState<number | null>(null);
 
-  const [panes, setPanes] = useState<PaneConfig[]>([
-    { id: 'pane-1', symbol: 'XAUUSD', timeframe: '15s' },
-    { id: 'pane-2', symbol: 'XAUUSD', timeframe: '1m' },
-    { id: 'pane-3', symbol: 'XAUUSD', timeframe: '5m' },
-    { id: 'pane-4', symbol: 'XAUUSD', timeframe: '15m' },
-    { id: 'pane-5', symbol: 'XAUUSD', timeframe: '1h' },
-    { id: 'pane-6', symbol: 'XAUUSD', timeframe: '4h' },
-  ]);
-  const [activePaneIndex, setActivePaneIndex] = useState<number>(0);
+  const [panes, setPanes] = useState<PaneConfig[]>(initialState.panes);
+  const [activePaneIndex, setActivePaneIndex] = useState<number>(initialState.activePaneIndex);
 
-  // Quản lý hình vẽ đồng bộ toàn bộ khung thời gian theo từng symbol + lưu localStorage
+  const [savedTemplates, setSavedTemplates] = useState<NamedChartTemplate[]>(() => {
+    try {
+      const raw = localStorage.getItem(SAVED_TEMPLATES_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [activeTemplateName, setActiveTemplateName] = useState<string>(() => {
+    return localStorage.getItem('isan_pro_active_tpl_name_v1') || 'isan';
+  });
+  const [showTemplateMenu, setShowTemplateMenu] = useState(false);
+  const [newTemplateName, setNewTemplateName] = useState('');
+  const [templateSavedToast, setTemplateSavedToast] = useState(false);
+
   const [shapesBySymbol, setShapesBySymbol] = useState<Record<string, DrawingShape[]>>(() => {
     try {
       const saved = localStorage.getItem(DRAWINGS_STORAGE_KEY);
@@ -122,18 +224,22 @@ export default function TradingChart() {
     }
   }, [shapesBySymbol]);
 
-  const [chartType, setChartType] = useState<'candles' | 'hollow' | 'line'>('candles');
+  const [chartType, setChartType] = useState<'candles' | 'hollow' | 'line'>(
+    initialState.chartType
+  );
   const [showSymbolMenu, setShowSymbolMenu] = useState(false);
   const [showTfDropdown, setShowTfDropdown] = useState(false);
   const [showChartTypeMenu, setShowChartTypeMenu] = useState(false);
   const [showIndicatorsMenu, setShowIndicatorsMenu] = useState(false);
 
-  const [showTiming, setShowTiming] = useState(true);
-  const [showSfp, setShowSfp] = useState(true);
-  const [showAsianRange, setShowAsianRange] = useState(true);
-  const [showVsaVolume, setShowVsaVolume] = useState(true);
-  const [showBollingerBands, setShowBollingerBands] = useState(true);
-  const [showOrderBlocks, setShowOrderBlocks] = useState(false);
+  const [showTiming, setShowTiming] = useState(initialState.indicators.showTiming);
+  const [showSfp, setShowSfp] = useState(initialState.indicators.showSfp);
+  const [showAsianRange, setShowAsianRange] = useState(initialState.indicators.showAsianRange);
+  const [showVsaVolume, setShowVsaVolume] = useState(initialState.indicators.showVsaVolume);
+  const [showBollingerBands, setShowBollingerBands] = useState(
+    initialState.indicators.showBollingerBands
+  );
+  const [showOrderBlocks, setShowOrderBlocks] = useState(initialState.indicators.showOrderBlocks);
 
   const [replayMode, setReplayMode] = useState<ReplayMode>('off');
   const [replayCurrentTime, setReplayCurrentTime] = useState<number | null>(null);
@@ -143,14 +249,150 @@ export default function TradingChart() {
   const [showPineEditor, setShowPineEditor] = useState(false);
   const [pineCode, setPineCode] = useState<string>(PINE_TEMPLATES[0].code);
   const [pineError, setPineError] = useState<string | null>(null);
-  const [pineScripts, setPineScripts] = useState<ActivePineScript[]>([]);
+  const [pineScripts, setPineScripts] = useState<ActivePineScript[]>(initialState.pineScripts);
 
   const [activeTool, setActiveTool] = useState<DrawingTool>('cursor');
-  const [magnetEnabled, setMagnetEnabled] = useState(false);
-  const [drawingsVisible, setDrawingsVisible] = useState(true);
+  const [magnetEnabled, setMagnetEnabled] = useState(initialState.magnetEnabled);
+  const [drawingsVisible, setDrawingsVisible] = useState(initialState.drawingsVisible);
   const [wsConnected, setWsConnected] = useState(false);
 
   const [screenshotSignal, setScreenshotSignal] = useState(0);
+
+  const buildCurrentTemplateData = (): ChartTemplateData => ({
+    layout,
+    syncCrosshair,
+    panes,
+    activePaneIndex,
+    chartType,
+    indicators: {
+      showTiming,
+      showSfp,
+      showAsianRange,
+      showVsaVolume,
+      showBollingerBands,
+      showOrderBlocks,
+    },
+    pineScripts,
+    magnetEnabled,
+    drawingsVisible,
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LAST_TEMPLATE_KEY, JSON.stringify(buildCurrentTemplateData()));
+    } catch {
+      // ignore storage quota error
+    }
+  }, [
+    layout,
+    syncCrosshair,
+    panes,
+    activePaneIndex,
+    chartType,
+    showTiming,
+    showSfp,
+    showAsianRange,
+    showVsaVolume,
+    showBollingerBands,
+    showOrderBlocks,
+    pineScripts,
+    magnetEnabled,
+    drawingsVisible,
+  ]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SAVED_TEMPLATES_KEY, JSON.stringify(savedTemplates));
+    } catch {
+      // ignore
+    }
+  }, [savedTemplates]);
+
+  const triggerSavedToast = () => {
+    setTemplateSavedToast(true);
+    setTimeout(() => setTemplateSavedToast(false), 1800);
+  };
+
+  const handleQuickSaveCurrentTemplate = () => {
+    const currentData = buildCurrentTemplateData();
+    localStorage.setItem(LAST_TEMPLATE_KEY, JSON.stringify(currentData));
+
+    setSavedTemplates((prev) => {
+      const existingIdx = prev.findIndex((t) => t.name === activeTemplateName);
+      if (existingIdx >= 0) {
+        const next = [...prev];
+        next[existingIdx] = {
+          ...next[existingIdx],
+          updatedAt: Date.now(),
+          data: currentData,
+        };
+        return next;
+      }
+      return [
+        {
+          id: `tpl_${Date.now()}`,
+          name: activeTemplateName,
+          updatedAt: Date.now(),
+          data: currentData,
+        },
+        ...prev,
+      ];
+    });
+
+    triggerSavedToast();
+  };
+
+  const handleSaveAsNewTemplate = () => {
+    const trimmed = newTemplateName.trim();
+    if (!trimmed) return;
+    const currentData = buildCurrentTemplateData();
+
+    setSavedTemplates((prev) => {
+      const filtered = prev.filter((t) => t.name.toLowerCase() !== trimmed.toLowerCase());
+      return [
+        {
+          id: `tpl_${Date.now()}`,
+          name: trimmed,
+          updatedAt: Date.now(),
+          data: currentData,
+        },
+        ...filtered,
+      ];
+    });
+
+    setActiveTemplateName(trimmed);
+    localStorage.setItem('isan_pro_active_tpl_name_v1', trimmed);
+    setNewTemplateName('');
+    setShowTemplateMenu(false);
+    triggerSavedToast();
+  };
+
+  const handleApplyTemplate = (tpl: NamedChartTemplate) => {
+    const d = tpl.data;
+    setLayout(d.layout);
+    setMaximizedPaneIndex(null);
+    setSyncCrosshair(d.syncCrosshair);
+    setPanes(d.panes);
+    setActivePaneIndex(d.activePaneIndex);
+    setChartType(d.chartType);
+    setShowTiming(d.indicators.showTiming);
+    setShowSfp(d.indicators.showSfp);
+    setShowAsianRange(d.indicators.showAsianRange);
+    setShowVsaVolume(d.indicators.showVsaVolume);
+    setShowBollingerBands(d.indicators.showBollingerBands);
+    setShowOrderBlocks(d.indicators.showOrderBlocks);
+    setPineScripts(d.pineScripts || []);
+    setMagnetEnabled(d.magnetEnabled);
+    setDrawingsVisible(d.drawingsVisible);
+
+    setActiveTemplateName(tpl.name);
+    localStorage.setItem('isan_pro_active_tpl_name_v1', tpl.name);
+    setShowTemplateMenu(false);
+  };
+
+  const handleDeleteTemplate = (id: string) => {
+    setSavedTemplates((prev) => prev.filter((t) => t.id !== id));
+  };
 
   const activePane = panes[activePaneIndex] || panes[0];
   const currentRedoCount = (redoBySymbol[activePane.symbol] || []).length;
@@ -316,11 +558,17 @@ export default function TradingChart() {
 
   const handleLayoutChange = (nextLayout: LayoutType) => {
     setLayout(nextLayout);
+    setMaximizedPaneIndex(null);
     setShowLayoutMenu(false);
     const maxCount = getPaneCount(nextLayout);
     if (activePaneIndex >= maxCount) {
       setActivePaneIndex(0);
     }
+  };
+
+  const handleToggleMaximizePane = (idx: number) => {
+    setActivePaneIndex(idx);
+    setMaximizedPaneIndex((prev) => (prev === idx ? null : idx));
   };
 
   const handleTimeframeChange = (tf: string) => {
@@ -351,12 +599,16 @@ export default function TradingChart() {
         document.activeElement?.tagName === 'INPUT';
 
       if (e.key === 'Escape') {
+        if (maximizedPaneIndex !== null && activeTool === 'cursor' && !selectedShapeId) {
+          setMaximizedPaneIndex(null);
+        }
         setActiveTool('cursor');
         setSelectedShapeId(null);
         setShowSymbolMenu(false);
         setShowTfDropdown(false);
         setShowChartTypeMenu(false);
         setShowLayoutMenu(false);
+        setShowTemplateMenu(false);
         setShowIndicatorsMenu(false);
         setShowTrashMenu(false);
         if (replayMode === 'selecting') {
@@ -364,7 +616,11 @@ export default function TradingChart() {
         }
       }
 
-      // Bấm Delete hoặc Backspace để xóa đúng hình vẽ đang chọn
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleQuickSaveCurrentTemplate();
+      }
+
       if ((e.key === 'Delete' || e.key === 'Backspace') && !isTyping && selectedShapeId) {
         e.preventDefault();
         handleDeleteShapeForSymbol(activePane.symbol, selectedShapeId);
@@ -385,7 +641,25 @@ export default function TradingChart() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [replayMode, activePane.symbol, selectedShapeId]);
+  }, [
+    replayMode,
+    activePane.symbol,
+    selectedShapeId,
+    maximizedPaneIndex,
+    activeTool,
+    layout,
+    panes,
+    activePaneIndex,
+    chartType,
+    showTiming,
+    showSfp,
+    showAsianRange,
+    showVsaVolume,
+    showBollingerBands,
+    showOrderBlocks,
+    pineScripts,
+    activeTemplateName,
+  ]);
 
   const drawingTools = [
     { id: 'cursor' as DrawingTool, icon: Crosshair, title: 'Con trỏ (Click chọn & kéo sửa hình)' },
@@ -413,59 +687,70 @@ export default function TradingChart() {
 
   const renderPane = (idx: number, showBorder: boolean) => {
     const paneSym = panes[idx].symbol;
+    const isMaximized = maximizedPaneIndex === idx;
+    const isEffectiveSingle = layout === '1' || isMaximized;
+
     return (
-      <ChartPane
+      <div
         key={panes[idx].id}
-        paneId={panes[idx].id}
-        symbol={paneSym}
-        timeframe={panes[idx].timeframe}
-        chartType={chartType}
-        isActive={layout === '1' ? true : activePaneIndex === idx}
-        showBorder={showBorder}
-        activeTool={activeTool}
-        magnetEnabled={magnetEnabled}
-        drawingsVisible={drawingsVisible}
-        sharedShapes={shapesBySymbol[paneSym] || []}
-        selectedShapeId={selectedShapeId}
-        onSelectShape={setSelectedShapeId}
-        onAddShape={(shape) => handleAddShapeForSymbol(paneSym, shape)}
-        onUpdateShape={(shape) => handleUpdateShapeForSymbol(paneSym, shape)}
-        onDeleteShape={(id) => handleDeleteShapeForSymbol(paneSym, id)}
-        syncCrosshair={layout === '1' ? false : syncCrosshair}
-        syncedTime={layout === '1' ? null : syncedTime}
-        pineScripts={pineScripts}
-        showOrderBlocks={showOrderBlocks}
-        showBollingerBands={showBollingerBands}
-        showVsaVolume={showVsaVolume}
-        showAsianRange={showAsianRange}
-        showSfp={showSfp}
-        showTiming={showTiming}
-        replayMode={replayMode}
-        replayCurrentTime={replayCurrentTime}
-        isReplayDriver={idx === replayDriverIndex}
-        isReplayPlaying={isReplayPlaying}
-        replaySpeed={replaySpeed}
-        onReplayCutSelected={handleReplayCutSelected}
-        onReplayTimeAdvance={setReplayCurrentTime}
-        onReplayTogglePlay={() => setIsReplayPlaying((v) => !v)}
-        onReplaySpeedChange={setReplaySpeed}
-        onReplaySelectRequest={() => {
-          setIsReplayPlaying(false);
-          setReplayMode('selecting');
-        }}
-        onReplayExit={() => {
-          setIsReplayPlaying(false);
-          setReplayCurrentTime(null);
-          setReplayMode('off');
-        }}
-        screenshotSignal={screenshotSignal}
-        onSelectPane={() => setActivePaneIndex(idx)}
-        onToolUsed={() => setActiveTool('cursor')}
-        onCrosshairTimeChange={setSyncedTime}
-        onWsStatusChange={idx === 0 ? setWsConnected : undefined}
-        onTogglePineScript={handleTogglePineScript}
-        onRemovePineScript={handleRemovePineScript}
-      />
+        className={`relative w-full h-full ${
+          maximizedPaneIndex !== null && !isMaximized ? 'hidden' : 'block'
+        }`}
+      >
+        <ChartPane
+          paneId={panes[idx].id}
+          symbol={paneSym}
+          timeframe={panes[idx].timeframe}
+          chartType={chartType}
+          isActive={isEffectiveSingle ? true : activePaneIndex === idx}
+          showBorder={isMaximized ? false : showBorder}
+          isMaximized={isMaximized}
+          onToggleMaximize={() => handleToggleMaximizePane(idx)}
+          activeTool={activeTool}
+          magnetEnabled={magnetEnabled}
+          drawingsVisible={drawingsVisible}
+          sharedShapes={shapesBySymbol[paneSym] || []}
+          selectedShapeId={selectedShapeId}
+          onSelectShape={setSelectedShapeId}
+          onAddShape={(shape) => handleAddShapeForSymbol(paneSym, shape)}
+          onUpdateShape={(shape) => handleUpdateShapeForSymbol(paneSym, shape)}
+          onDeleteShape={(id) => handleDeleteShapeForSymbol(paneSym, id)}
+          syncCrosshair={isEffectiveSingle ? false : syncCrosshair}
+          syncedTime={isEffectiveSingle ? null : syncedTime}
+          pineScripts={pineScripts}
+          showOrderBlocks={showOrderBlocks}
+          showBollingerBands={showBollingerBands}
+          showVsaVolume={showVsaVolume}
+          showAsianRange={showAsianRange}
+          showSfp={showSfp}
+          showTiming={showTiming}
+          replayMode={replayMode}
+          replayCurrentTime={replayCurrentTime}
+          isReplayDriver={idx === replayDriverIndex}
+          isReplayPlaying={isReplayPlaying}
+          replaySpeed={replaySpeed}
+          onReplayCutSelected={handleReplayCutSelected}
+          onReplayTimeAdvance={setReplayCurrentTime}
+          onReplayTogglePlay={() => setIsReplayPlaying((v) => !v)}
+          onReplaySpeedChange={setReplaySpeed}
+          onReplaySelectRequest={() => {
+            setIsReplayPlaying(false);
+            setReplayMode('selecting');
+          }}
+          onReplayExit={() => {
+            setIsReplayPlaying(false);
+            setReplayCurrentTime(null);
+            setReplayMode('off');
+          }}
+          screenshotSignal={screenshotSignal}
+          onSelectPane={() => setActivePaneIndex(idx)}
+          onToolUsed={() => setActiveTool('cursor')}
+          onCrosshairTimeChange={setSyncedTime}
+          onWsStatusChange={idx === 0 ? setWsConnected : undefined}
+          onTogglePineScript={handleTogglePineScript}
+          onRemovePineScript={handleRemovePineScript}
+        />
+      </div>
     );
   };
 
@@ -813,6 +1098,19 @@ export default function TradingChart() {
 
         {/* RIGHT CLUSTER */}
         <div className="ml-auto flex items-center gap-1">
+          {maximizedPaneIndex !== null && (
+            <button
+              onClick={() => setMaximizedPaneIndex(null)}
+              className="text-[11px] text-[#2962ff] bg-[#e3effd] hover:bg-[#d2e5fc] px-2 py-0.5 rounded font-medium cursor-pointer"
+            >
+              Thu nhỏ khung {maximizedPaneIndex + 1} (ESC)
+            </button>
+          )}
+          {templateSavedToast && (
+            <span className="text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded font-medium flex items-center gap-1">
+              <Check size={12} /> Đã lưu Template
+            </span>
+          )}
           {replayMode === 'selecting' && (
             <span className="text-[11px] text-[#2962ff] bg-[#e3effd] px-2 py-0.5 rounded font-medium">
               Click chọn nến cắt cho tất cả khung
@@ -925,10 +1223,113 @@ export default function TradingChart() {
             )}
           </div>
 
-          <button className="flex items-center gap-1 px-2 py-1 hover:bg-[#f0f3fa] rounded font-medium cursor-pointer">
-            <span>isan</span>
-            <ChevronDown size={12} className="text-gray-500" />
-          </button>
+          {/* TEMPLATE SAVE / LOAD MENU */}
+          <div className="relative flex items-center">
+            <button
+              title="Lưu nhanh Template hiện tại (Ctrl+S)"
+              onClick={handleQuickSaveCurrentTemplate}
+              className="flex items-center gap-1 px-2 py-1 hover:bg-[#f0f3fa] rounded-l font-medium cursor-pointer text-[#131722]"
+            >
+              <Save size={13} className="text-[#2962ff]" />
+              <span>{activeTemplateName}</span>
+            </button>
+            <button
+              title="Quản lý danh sách Template biểu đồ"
+              onClick={() => setShowTemplateMenu((v) => !v)}
+              className="px-1 py-1 hover:bg-[#f0f3fa] rounded-r cursor-pointer text-gray-500"
+            >
+              <ChevronDown size={12} />
+            </button>
+
+            {showTemplateMenu && (
+              <div className="absolute top-8 right-0 w-64 bg-white border border-[#e0e3eb] rounded-md shadow-xl py-2 z-50 text-xs">
+                <div className="px-3 py-1 text-[10px] font-semibold text-gray-400 tracking-wider">
+                  CHART TEMPLATE (TỰ LƯU KHI F5)
+                </div>
+
+                <button
+                  onClick={() => {
+                    handleQuickSaveCurrentTemplate();
+                    setShowTemplateMenu(false);
+                  }}
+                  className="w-full text-left px-3 py-1.5 hover:bg-[#f0f3fa] flex items-center justify-between font-medium text-[#2962ff] cursor-pointer"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <Save size={13} /> Lưu đè "{activeTemplateName}"
+                  </span>
+                  <span className="text-[10px] text-gray-400 font-mono">Ctrl+S</span>
+                </button>
+
+                <div className="px-3 py-1.5 flex items-center gap-1 border-t border-b border-[#e0e3eb] my-1">
+                  <input
+                    type="text"
+                    value={newTemplateName}
+                    onChange={(e) => setNewTemplateName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') handleSaveAsNewTemplate();
+                    }}
+                    placeholder="Tên template mới..."
+                    className="flex-1 px-2 py-1 text-xs border border-[#e0e3eb] rounded focus:outline-none focus:border-[#2962ff] select-text"
+                  />
+                  <button
+                    onClick={handleSaveAsNewTemplate}
+                    className="px-2 py-1 bg-[#2962ff] hover:bg-[#1e53e5] text-white rounded font-semibold cursor-pointer"
+                  >
+                    Lưu
+                  </button>
+                </div>
+
+                <div className="px-3 py-1 text-[10px] font-semibold text-gray-400 tracking-wider">
+                  TEMPLATE ĐÃ LƯU ({savedTemplates.length})
+                </div>
+
+                {savedTemplates.length === 0 ? (
+                  <div className="px-3 py-2 text-[11px] text-gray-400 italic">
+                    Chưa có template đặt tên. Trạng thái hiện tại vẫn tự động khôi phục khi F5.
+                  </div>
+                ) : (
+                  <div className="max-h-48 overflow-y-auto">
+                    {savedTemplates.map((tpl) => {
+                      const count = getPaneCount(tpl.data.layout);
+                      const tfs = tpl.data.panes
+                        .slice(0, count)
+                        .map((p) => p.timeframe)
+                        .join(' · ');
+                      return (
+                        <div
+                          key={tpl.id}
+                          className={`px-3 py-1.5 hover:bg-[#f0f3fa] flex items-center justify-between group ${
+                            activeTemplateName === tpl.name ? 'bg-[#e3effd]/50' : ''
+                          }`}
+                        >
+                          <button
+                            onClick={() => handleApplyTemplate(tpl)}
+                            className="flex-1 text-left cursor-pointer pr-2"
+                          >
+                            <div className="font-semibold text-[#131722] flex items-center gap-1.5">
+                              <FolderOpen size={12} className="text-[#2962ff]" />
+                              <span>{tpl.name}</span>
+                            </div>
+                            <div className="text-[10px] text-gray-500 mt-0.5">
+                              {count} khung ({tfs})
+                            </div>
+                          </button>
+
+                          <button
+                            title="Xóa template này"
+                            onClick={() => handleDeleteTemplate(tpl.id)}
+                            className="p-1 text-gray-400 hover:text-red-600 rounded cursor-pointer"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
 
           <div className="h-5 w-[1px] bg-[#e0e3eb] mx-0.5" />
 
@@ -1095,37 +1496,45 @@ export default function TradingChart() {
         {/* CENTER COLUMN: CHART GRID + PINE EDITOR PANEL */}
         <div className="flex flex-col flex-1 h-full overflow-hidden">
           <main className="flex-1 overflow-hidden bg-[#f0f3fa]">
-            {layout === '1' && renderPane(0, false)}
-
-            {layout === '2v' && (
-              <div className="grid grid-cols-2 w-full h-full">
-                {[0, 1].map((idx) => renderPane(idx, true))}
+            {maximizedPaneIndex !== null ? (
+              <div className="w-full h-full">
+                {[0, 1, 2, 3, 4, 5].map((idx) => renderPane(idx, false))}
               </div>
-            )}
+            ) : (
+              <>
+                {layout === '1' && renderPane(0, false)}
 
-            {layout === '2h' && (
-              <div className="grid grid-rows-2 w-full h-full">
-                {[0, 1].map((idx) => renderPane(idx, true))}
-              </div>
-            )}
+                {layout === '2v' && (
+                  <div className="grid grid-cols-2 w-full h-full">
+                    {[0, 1].map((idx) => renderPane(idx, true))}
+                  </div>
+                )}
 
-            {layout === '3r' && (
-              <div className="grid grid-cols-2 grid-rows-2 w-full h-full">
-                <div className="row-span-2 w-full h-full">{renderPane(0, true)}</div>
-                {[1, 2].map((idx) => renderPane(idx, true))}
-              </div>
-            )}
+                {layout === '2h' && (
+                  <div className="grid grid-rows-2 w-full h-full">
+                    {[0, 1].map((idx) => renderPane(idx, true))}
+                  </div>
+                )}
 
-            {layout === '4' && (
-              <div className="grid grid-cols-2 grid-rows-2 w-full h-full">
-                {[0, 1, 2, 3].map((idx) => renderPane(idx, true))}
-              </div>
-            )}
+                {layout === '3r' && (
+                  <div className="grid grid-cols-2 grid-rows-2 w-full h-full">
+                    <div className="row-span-2 w-full h-full">{renderPane(0, true)}</div>
+                    {[1, 2].map((idx) => renderPane(idx, true))}
+                  </div>
+                )}
 
-            {layout === '6' && (
-              <div className="grid grid-cols-3 grid-rows-2 w-full h-full">
-                {[0, 1, 2, 3, 4, 5].map((idx) => renderPane(idx, true))}
-              </div>
+                {layout === '4' && (
+                  <div className="grid grid-cols-2 grid-rows-2 w-full h-full">
+                    {[0, 1, 2, 3].map((idx) => renderPane(idx, true))}
+                  </div>
+                )}
+
+                {layout === '6' && (
+                  <div className="grid grid-cols-3 grid-rows-2 w-full h-full">
+                    {[0, 1, 2, 3, 4, 5].map((idx) => renderPane(idx, true))}
+                  </div>
+                )}
+              </>
             )}
           </main>
 

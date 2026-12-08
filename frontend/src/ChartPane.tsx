@@ -18,6 +18,8 @@ import {
   Scissors,
   X,
   Trash2,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import {
   ChartDrawingPrimitive,
@@ -76,6 +78,8 @@ export interface ChartPaneProps {
   chartType: 'candles' | 'hollow' | 'line';
   isActive: boolean;
   showBorder: boolean;
+  isMaximized?: boolean;
+  onToggleMaximize?: () => void;
   activeTool: DrawingTool;
   magnetEnabled: boolean;
   drawingsVisible: boolean;
@@ -155,6 +159,8 @@ export default function ChartPane({
   chartType,
   isActive,
   showBorder,
+  isMaximized = false,
+  onToggleMaximize,
   activeTool,
   magnetEnabled,
   drawingsVisible,
@@ -224,7 +230,6 @@ export default function ChartPane({
   const onAddShapeRef = useRef(onAddShape);
   const onUpdateShapeRef = useRef(onUpdateShape);
 
-  // State kéo thả chỉnh sửa hình vẽ
   const dragStateRef = useRef<{
     shapeId: string;
     handle: 'p1' | 'p2' | 'body';
@@ -691,7 +696,6 @@ export default function ChartPane({
       return { time: resolvedTime, price: finalPrice };
     };
 
-    // Xử lý Mousedown / Mousemove / Mouseup để KÉO THẢ & CHỈNH SỬA hình vẽ đang chọn
     const handleMouseDown = (e: MouseEvent) => {
       if (e.button !== 0) return;
       if (activeToolRef.current !== 'cursor' || replayModeRef.current !== 'off') return;
@@ -789,7 +793,6 @@ export default function ChartPane({
 
       const tool = activeToolRef.current;
 
-      // Ở chế độ con trỏ: click trúng hình thì chọn, click ra ngoài thì bỏ chọn
       if (tool === 'cursor') {
         const hit = drawingPrimitive.hitTestShape(param.point.x, param.point.y);
         onSelectShapeRef.current(hit ? hit.shapeId : null);
@@ -878,7 +881,6 @@ export default function ChartPane({
 
       const tool = activeToolRef.current;
 
-      // Đổi con trỏ thành bàn tay khi rê chuột trúng hình vẽ ở chế độ cursor
       if (tool === 'cursor' && param.point && replayModeRef.current === 'off') {
         const hit = drawingPrimitive.hitTestShape(param.point.x, param.point.y);
         setHoveringShape(Boolean(hit));
@@ -1148,7 +1150,7 @@ export default function ChartPane({
   return (
     <div
       onMouseDown={onSelectPane}
-      className={`relative w-full h-full overflow-hidden bg-white ${
+      className={`group relative w-full h-full overflow-hidden bg-white ${
         activeTool !== 'cursor' || replayMode === 'selecting'
           ? 'cursor-crosshair'
           : hoveringShape
@@ -1178,17 +1180,38 @@ export default function ChartPane({
         </div>
       </div>
 
+      {/* NÚT PHÓNG TO / THU NHỎ TỪNG KHUNG BIỂU ĐỒ */}
+      {onToggleMaximize && (
+        <button
+          type="button"
+          title={isMaximized ? 'Thu nhỏ khung biểu đồ (ESC)' : 'Phóng to khung biểu đồ'}
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleMaximize();
+          }}
+          className={`absolute top-2.5 ${
+            selectedShape ? 'right-80' : 'right-16'
+          } z-30 p-1.5 rounded border shadow-xs transition-opacity cursor-pointer ${
+            isMaximized
+              ? 'opacity-100 bg-[#e3effd] text-[#2962ff] border-[#b7d4fa]'
+              : 'opacity-75 group-hover:opacity-100 bg-white/95 hover:bg-[#f0f3fa] text-gray-600 border-[#e0e3eb]'
+          }`}
+        >
+          {isMaximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+        </button>
+      )}
+
       {/* FLOATING TOOLBAR KHI ĐANG CHỌN 1 HÌNH VẼ (MÀU / ĐỘ ĐẬM / KIỂU NÉT / XÓA) */}
       {selectedShape && (
         <div
           onMouseDown={(e) => e.stopPropagation()}
-          className="absolute top-2.5 right-16 z-30 bg-white border border-[#e0e3eb] shadow-lg rounded-lg px-2.5 py-1 flex items-center gap-2 text-xs"
+          className="absolute top-2.5 right-24 z-30 bg-white border border-[#e0e3eb] shadow-lg rounded-lg px-2.5 py-1 flex items-center gap-2 text-xs"
         >
           <span className="text-[10px] font-bold uppercase text-gray-500">
             {selectedShape.type}
           </span>
 
-          {/* Chọn màu */}
           <div className="flex items-center gap-1">
             {SHAPE_COLORS.map((clr) => (
               <button
@@ -1205,7 +1228,6 @@ export default function ChartPane({
 
           <div className="h-3.5 w-[1px] bg-[#e0e3eb]" />
 
-          {/* Chọn độ đậm / độ dày nét (1px -> 4px) */}
           <div className="flex items-center gap-0.5" title="Độ dày nét">
             {[1, 2, 3, 4].map((w) => {
               const currentW = selectedShape.lineWidth ?? 2;
@@ -1227,7 +1249,6 @@ export default function ChartPane({
 
           <div className="h-3.5 w-[1px] bg-[#e0e3eb]" />
 
-          {/* Chọn kiểu nét (Liền / Đứt / Chấm) */}
           <div className="flex items-center gap-0.5" title="Kiểu nét vẽ">
             {(
               [
