@@ -38,6 +38,10 @@ import {
 import { AsianRangePrimitive } from './AsianRangeIndicator';
 import { SfpPrimitive } from './SfpIndicator';
 import { TimingPrimitive, type M1BarLite } from './TimingIndicator';
+import {
+  DEFAULT_CHART_SETTINGS,
+  type ChartSettingsConfig,
+} from './ChartSettingsModal';
 
 export const TF_SECONDS: Record<string, number> = {
   '5s': 5,
@@ -76,10 +80,12 @@ export interface ChartPaneProps {
   symbol: string;
   timeframe: string;
   chartType: 'candles' | 'hollow' | 'line';
+  chartSettings?: ChartSettingsConfig;
   isActive: boolean;
   showBorder: boolean;
   isMaximized?: boolean;
   onToggleMaximize?: () => void;
+  onOpenSettings?: () => void;
   activeTool: DrawingTool;
   magnetEnabled: boolean;
   drawingsVisible: boolean;
@@ -116,6 +122,12 @@ export interface ChartPaneProps {
   onWsStatusChange?: (connected: boolean) => void;
   onTogglePineScript: (id: string) => void;
   onRemovePineScript: (id: string) => void;
+}
+
+function normalizeRightOffset(rawOffset: unknown): number {
+  const num = Number(rawOffset);
+  if (!Number.isFinite(num)) return DEFAULT_CHART_SETTINGS.rightOffset ?? 10;
+  return Math.min(500, Math.max(0, Math.round(num)));
 }
 
 function snapPriceToCandle(
@@ -157,10 +169,12 @@ export default function ChartPane({
   symbol,
   timeframe,
   chartType,
+  chartSettings = DEFAULT_CHART_SETTINGS,
   isActive,
   showBorder,
   isMaximized = false,
   onToggleMaximize,
+  onOpenSettings,
   activeTool,
   magnetEnabled,
   drawingsVisible,
@@ -218,6 +232,7 @@ export default function ChartPane({
 
   const symbolRef = useRef(symbol);
   const timeframeRef = useRef(timeframe);
+  const chartSettingsRef = useRef<ChartSettingsConfig>(chartSettings);
   const isActiveRef = useRef(isActive);
   const activeToolRef = useRef<DrawingTool>(activeTool);
   const magnetRef = useRef(magnetEnabled);
@@ -247,6 +262,119 @@ export default function ChartPane({
   const [replayProgress, setReplayProgress] = useState({ current: 0, total: 0 });
   const [ohlc, setOhlc] = useState<{ o: number; h: number; l: number; c: number } | null>(null);
   const [hoveringShape, setHoveringShape] = useState(false);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    price: number | null;
+  } | null>(null);
+  const [copiedPriceToast, setCopiedPriceToast] = useState(false);
+
+  const resetChartViewWithOffset = (
+    chart: IChartApi | null,
+    barsCount: number,
+    rightMarginBars = normalizeRightOffset(chartSettingsRef.current?.rightOffset)
+  ) => {
+    if (!chart || barsCount <= 0) return;
+    const safeOffset = normalizeRightOffset(rightMarginBars);
+    chart.priceScale('right').applyOptions({ autoScale: true });
+    chart.timeScale().applyOptions({ rightOffset: safeOffset });
+
+    const visibleBars = Math.min(barsCount, 120);
+    const toIndex = barsCount - 1 + safeOffset;
+    const fromIndex = Math.max(0, toIndex - visibleBars);
+
+    chart.timeScale().setVisibleLogicalRange({
+      from: fromIndex,
+      to: toIndex,
+    });
+  };
+
+  const handleResetChartView = () => {
+    resetChartViewWithOffset(
+      chartRef.current,
+      candlesDataRef.current.length,
+      normalizeRightOffset(chartSettingsRef.current?.rightOffset)
+    );
+    setContextMenu(null);
+  };
+
+  const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    onSelectPane();
+
+    const container = chartContainerRef.current;
+    const candleSeries = candleSeriesRef.current;
+    if (!container || !candleSeries) return;
+
+    const rect = container.getBoundingClientRect();
+    const px = e.clientX - rect.left;
+    const py = e.clientY - rect.top;
+    const priceAtCursor = candleSeries.coordinateToPrice(py);
+
+    const menuWidth = 230;
+    const menuHeight = 165;
+    const clampedX = Math.max(8, Math.min(px, rect.width - menuWidth - 8));
+    const clampedY = Math.max(8, Math.min(py, rect.height - menuHeight - 8));
+
+    setContextMenu({
+      x: clampedX,
+      y: clampedY,
+      price: priceAtCursor !== null ? Number(priceAtCursor) : null,
+    });
+  };
+
+  const handleCopyPrice = async () => {
+    if (contextMenu?.price === null || contextMenu?.price === undefined) return;
+    const formatted = contextMenu.price.toFixed(2);
+    try {
+      await navigator.clipboard.writeText(formatted);
+      setCopiedPriceToast(true);
+      setTimeout(() => setCopiedPriceToast(false), 1400);
+    } catch {
+      // ignore clipboard permission error
+    }
+    setContextMenu(null);
+  };
+
+  const handleAddHLineAtPrice = () => {
+    if (contextMenu?.price === null || contextMenu?.price === undefined) return;
+    const list = candlesDataRef.current;
+    const refTime =
+      list.length > 0 ? Number(list[list.length - 1].time) : Math.floor(Date.now() / 1000);
+    const newShape: DrawingShape = {
+      id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      type: 'hline',
+      p1: { time: refTime, price: Number(contextMenu.price.toFixed(2)) },
+      color: '#2962ff',
+      lineWidth: 2,
+      lineStyle: 'solid',
+    };
+    onAddShape(newShape);
+    onSelectShape(newShape.id);
+    setContextMenu(null);
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && contextMenu) {
+        setContextMenu(null);
+      }
+      if (isActive && e.altKey && e.key.toLowerCase() === 'r') {
+        e.preventDefault();
+        handleResetChartView();
+      }
+    };
+    const closeMenu = () => {
+      if (contextMenu) setContextMenu(null);
+    };
+    window.addEventListener('mousedown', closeMenu);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', closeMenu);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [contextMenu, isActive]);
 
   useEffect(() => {
     symbolRef.current = symbol;
@@ -255,6 +383,10 @@ export default function ChartPane({
   useEffect(() => {
     timeframeRef.current = timeframe;
   }, [timeframe]);
+
+  useEffect(() => {
+    chartSettingsRef.current = chartSettings;
+  }, [chartSettings]);
 
   useEffect(() => {
     isActiveRef.current = isActive;
@@ -552,6 +684,8 @@ export default function ChartPane({
     const container = chartContainerRef.current;
     if (!container) return;
 
+    const initialRightOffset = normalizeRightOffset(chartSettingsRef.current?.rightOffset);
+
     const formatUtc7 = (unixSec: number, withSeconds = false, dateOnly = false) => {
       const d = new Date((unixSec + 7 * 3600) * 1000);
       const dd = String(d.getUTCDate()).padStart(2, '0');
@@ -598,6 +732,7 @@ export default function ChartPane({
         borderColor: '#e0e3eb',
         timeVisible: true,
         secondsVisible: SECOND_TFS.has(timeframeRef.current),
+        rightOffset: initialRightOffset,
         tickMarkFormatter: (time: Time, tickMarkType: number) => {
           const t = Number(time);
           if (tickMarkType <= 2) {
@@ -971,7 +1106,11 @@ export default function ChartPane({
       if (newData.length > 0 || SECOND_TFS.has(timeframe)) {
         syncSeriesData(newData);
         if (replayModeRef.current === 'off') {
-          chartRef.current?.timeScale().fitContent();
+          resetChartViewWithOffset(
+            chartRef.current,
+            newData.length,
+            normalizeRightOffset(chartSettingsRef.current?.rightOffset)
+          );
         }
       }
     });
@@ -1001,7 +1140,77 @@ export default function ChartPane({
   }, [symbol, timeframe]);
 
   useEffect(() => {
+    const chart = chartRef.current;
+    const candleSeries = candleSeriesRef.current;
+    if (!chart || !candleSeries) return;
+
+    const { basicStyles, candles, scales, dataModification } = chartSettings;
+    const safeRightOffset = normalizeRightOffset(chartSettings.rightOffset);
+
+    chart.applyOptions({
+      layout: {
+        background:
+          basicStyles.backgroundType === 'gradient'
+            ? {
+                type: ColorType.VerticalGradient,
+                topColor: basicStyles.backgroundColor,
+                bottomColor: '#f0f3fa',
+              }
+            : {
+                type: ColorType.Solid,
+                color: basicStyles.backgroundColor,
+              },
+        textColor: scales.textColor,
+        fontSize: scales.fontSize,
+      },
+      grid: {
+        vertLines: {
+          visible: basicStyles.verticalGridEnabled,
+          color: basicStyles.verticalGridColor,
+        },
+        horzLines: {
+          visible: basicStyles.horizontalGridEnabled,
+          color: basicStyles.horizontalGridColor,
+        },
+      },
+      rightPriceScale: {
+        borderColor: scales.borderColor,
+      },
+      timeScale: {
+        borderColor: scales.borderColor,
+        rightOffset: safeRightOffset,
+      },
+    });
+
+    const isHollow = chartType === 'hollow';
+    candleSeries.applyOptions({
+      upColor: !candles.bodyEnabled
+        ? 'transparent'
+        : isHollow
+        ? 'transparent'
+        : candles.upBodyColor,
+      downColor: !candles.bodyEnabled ? 'transparent' : candles.downBodyColor,
+      borderVisible: candles.bordersEnabled || isHollow,
+      borderUpColor: candles.upBorderColor,
+      borderDownColor: candles.downBorderColor,
+      wickVisible: candles.wickEnabled,
+      wickUpColor: candles.upWickColor,
+      wickDownColor: candles.downWickColor,
+      ...(dataModification.precision !== 'default'
+        ? {
+            priceFormat: {
+              type: 'price',
+              precision: Number(dataModification.precision),
+              minMove: Number((1 / Math.pow(10, Number(dataModification.precision))).toFixed(4)),
+            },
+          }
+        : {}),
+    });
+  }, [chartSettings, chartType]);
+
+  useEffect(() => {
     if (!candleSeriesRef.current || !lineSeriesRef.current) return;
+    const { candles } = chartSettings;
     if (chartType === 'line') {
       candleSeriesRef.current.applyOptions({ visible: false });
       lineSeriesRef.current.applyOptions({ visible: true });
@@ -1010,23 +1219,22 @@ export default function ChartPane({
       candleSeriesRef.current.applyOptions({
         visible: true,
         upColor: 'transparent',
-        downColor: '#f23645',
+        downColor: candles.downBodyColor,
         borderVisible: true,
-        borderUpColor: '#089981',
-        borderDownColor: '#f23645',
+        borderUpColor: candles.upBorderColor,
+        borderDownColor: candles.downBorderColor,
       });
     } else {
       lineSeriesRef.current.applyOptions({ visible: false });
       candleSeriesRef.current.applyOptions({
         visible: true,
-        upColor: '#089981',
-        downColor: '#f23645',
-        borderVisible: false,
+        upColor: candles.bodyEnabled ? candles.upBodyColor : 'transparent',
+        downColor: candles.bodyEnabled ? candles.downBodyColor : 'transparent',
+        borderVisible: candles.bordersEnabled,
       });
     }
-  }, [chartType]);
+  }, [chartType, chartSettings]);
 
-  // Nhận Tick Real-time
   useEffect(() => {
     let ws: WebSocket | null = null;
     let reconnectTimer: number;
@@ -1147,9 +1355,19 @@ export default function ChartPane({
     ? sharedShapes.find((s) => s.id === selectedShapeId) || null
     : null;
 
+  const showWatermark =
+    chartSettings.basicStyles.watermarkMode === 'always' ||
+    (chartSettings.basicStyles.watermarkMode === 'replay' && replayMode === 'active');
+
+  const paneButtonVisibilityClass =
+    chartSettings.buttons.paneVisibility === 'hover'
+      ? 'opacity-0 group-hover:opacity-100'
+      : 'opacity-100';
+
   return (
     <div
       onMouseDown={onSelectPane}
+      onContextMenu={handleContextMenu}
       className={`group relative w-full h-full overflow-hidden bg-white ${
         activeTool !== 'cursor' || replayMode === 'selecting'
           ? 'cursor-crosshair'
@@ -1166,8 +1384,12 @@ export default function ChartPane({
     >
       <div
         ref={syncLineRef}
-        style={{ display: 'none' }}
-        className="pointer-events-none absolute top-0 bottom-0 left-0 w-[1px] border-l border-dashed border-[#2962ff]/70 z-20"
+        style={{
+          display: 'none',
+          borderColor: `${chartSettings.basicStyles.cursorLineColor}b3`,
+          borderStyle: chartSettings.basicStyles.cursorLineStyle,
+        }}
+        className="pointer-events-none absolute top-0 bottom-0 left-0 w-[1px] border-l z-20"
       />
 
       <div
@@ -1179,6 +1401,63 @@ export default function ChartPane({
           Jump all TFs here
         </div>
       </div>
+
+      {copiedPriceToast && (
+        <div className="pointer-events-none absolute top-12 right-4 z-40 bg-[#131722] text-white text-[11px] font-medium px-2.5 py-1 rounded shadow">
+          Đã copy giá
+        </div>
+      )}
+
+      {contextMenu && (
+        <div
+          onMouseDown={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          className="absolute z-50 w-56 bg-white border border-[#e0e3eb] rounded-lg shadow-xl py-1 text-xs text-[#131722]"
+        >
+          <button
+            type="button"
+            onClick={handleResetChartView}
+            className="w-full text-left px-3 py-2 hover:bg-[#f0f3fa] flex items-center justify-between font-medium cursor-pointer"
+          >
+            <span>Reset chart view</span>
+            <span className="text-[10px] text-gray-400 font-mono">Alt + R</span>
+          </button>
+
+          {contextMenu.price !== null && (
+            <>
+              <button
+                type="button"
+                onClick={handleCopyPrice}
+                className="w-full text-left px-3 py-2 hover:bg-[#f0f3fa] flex items-center justify-between cursor-pointer"
+              >
+                <span>Copy price {contextMenu.price.toFixed(2)}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleAddHLineAtPrice}
+                className="w-full text-left px-3 py-2 hover:bg-[#f0f3fa] flex items-center justify-between cursor-pointer"
+              >
+                <span>Add line @ {contextMenu.price.toFixed(2)}</span>
+              </button>
+            </>
+          )}
+
+          <div className="border-t border-[#e0e3eb] my-1" />
+
+          <button
+            type="button"
+            onClick={() => {
+              setContextMenu(null);
+              onOpenSettings?.();
+            }}
+            className="w-full text-left px-3 py-2 hover:bg-[#f0f3fa] flex items-center justify-between font-medium cursor-pointer"
+          >
+            <span>Settings...</span>
+          </button>
+        </div>
+      )}
 
       {/* NÚT PHÓNG TO / THU NHỎ TỪNG KHUNG BIỂU ĐỒ */}
       {onToggleMaximize && (
@@ -1195,14 +1474,14 @@ export default function ChartPane({
           } z-30 p-1.5 rounded border shadow-xs transition-opacity cursor-pointer ${
             isMaximized
               ? 'opacity-100 bg-[#e3effd] text-[#2962ff] border-[#b7d4fa]'
-              : 'opacity-75 group-hover:opacity-100 bg-white/95 hover:bg-[#f0f3fa] text-gray-600 border-[#e0e3eb]'
+              : `${paneButtonVisibilityClass} bg-white/95 hover:bg-[#f0f3fa] text-gray-600 border-[#e0e3eb]`
           }`}
         >
           {isMaximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
         </button>
       )}
 
-      {/* FLOATING TOOLBAR KHI ĐANG CHỌN 1 HÌNH VẼ (MÀU / ĐỘ ĐẬM / KIỂU NÉT / XÓA) */}
+      {/* FLOATING TOOLBAR KHI ĐANG CHỌN 1 HÌNH VẼ */}
       {selectedShape && (
         <div
           onMouseDown={(e) => e.stopPropagation()}
@@ -1360,7 +1639,11 @@ export default function ChartPane({
                 key={script.id}
                 className="inline-flex items-center gap-1.5 bg-white/90 border border-[#e0e3eb] rounded px-1.5 py-0.5 text-[11px] w-fit shadow-xs"
               >
-                <span className={`font-medium ${script.visible ? 'text-[#131722]' : 'text-gray-400 line-through'}`}>
+                <span
+                  className={`font-medium ${
+                    script.visible ? 'text-[#131722]' : 'text-gray-400 line-through'
+                  }`}
+                >
                   {script.name}
                 </span>
                 <button
@@ -1389,14 +1672,19 @@ export default function ChartPane({
         )}
       </div>
 
-      <div className="pointer-events-none absolute bottom-8 left-3 z-10 flex items-center gap-1.5 opacity-60">
-        <div className="w-5 h-5 rounded bg-[#131722] text-white font-black text-[10px] flex items-center justify-center tracking-tighter">
-          IS
+      {showWatermark && (
+        <div className="pointer-events-none absolute bottom-8 left-3 z-10 flex items-center gap-1.5 opacity-60">
+          <div className="w-5 h-5 rounded bg-[#131722] text-white font-black text-[10px] flex items-center justify-center tracking-tighter">
+            IS
+          </div>
+          <span
+            style={{ color: chartSettings.basicStyles.watermarkColor }}
+            className="text-[11px] font-bold tracking-wider"
+          >
+            ISAN PRO
+          </span>
         </div>
-        <span className="text-[11px] font-bold tracking-wider text-[#131722]">
-          ISAN PRO
-        </span>
-      </div>
+      )}
 
       <div ref={chartContainerRef} className="w-full h-full" />
 

@@ -50,6 +50,10 @@ import ChartPane, {
   type ReplayMode,
 } from './ChartPane';
 import { PINE_TEMPLATES, compileAndRunPine } from './pineCompiler';
+import ChartSettingsModal, {
+  DEFAULT_CHART_SETTINGS,
+  type ChartSettingsConfig,
+} from './ChartSettingsModal';
 
 const PINNED_TIMEFRAMES = [
   '5s',
@@ -107,6 +111,7 @@ interface ChartTemplateData {
   pineScripts: ActivePineScript[];
   magnetEnabled: boolean;
   drawingsVisible: boolean;
+  chartSettings: ChartSettingsConfig;
 }
 
 interface NamedChartTemplate {
@@ -124,6 +129,48 @@ const DEFAULT_PANES: PaneConfig[] = [
   { id: 'pane-5', symbol: 'XAUUSD', timeframe: '1h' },
   { id: 'pane-6', symbol: 'XAUUSD', timeframe: '4h' },
 ];
+
+function normalizeRightOffset(rawOffset: unknown, fallback: number): number {
+  const num = Number(rawOffset);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(500, Math.max(0, Math.round(num)));
+}
+
+function mergeChartSettings(rawSettings: any): ChartSettingsConfig {
+  const defaultRightOffset = normalizeRightOffset(
+    (DEFAULT_CHART_SETTINGS as any).rightOffset,
+    10
+  );
+
+  return {
+    ...(DEFAULT_CHART_SETTINGS as any),
+    ...(rawSettings || {}),
+    rightOffset: normalizeRightOffset(rawSettings?.rightOffset, defaultRightOffset),
+    syncTimeframes: Boolean(
+      rawSettings?.syncTimeframes ?? (DEFAULT_CHART_SETTINGS as any).syncTimeframes
+    ),
+    candles: {
+      ...DEFAULT_CHART_SETTINGS.candles,
+      ...(rawSettings?.candles || {}),
+    },
+    dataModification: {
+      ...DEFAULT_CHART_SETTINGS.dataModification,
+      ...(rawSettings?.dataModification || {}),
+    },
+    basicStyles: {
+      ...DEFAULT_CHART_SETTINGS.basicStyles,
+      ...(rawSettings?.basicStyles || {}),
+    },
+    scales: {
+      ...DEFAULT_CHART_SETTINGS.scales,
+      ...(rawSettings?.scales || {}),
+    },
+    buttons: {
+      ...DEFAULT_CHART_SETTINGS.buttons,
+      ...(rawSettings?.buttons || {}),
+    },
+  } as ChartSettingsConfig;
+}
 
 function loadInitialChartState(): ChartTemplateData {
   try {
@@ -151,6 +198,7 @@ function loadInitialChartState(): ChartTemplateData {
         pineScripts: Array.isArray(parsed.pineScripts) ? parsed.pineScripts : [],
         magnetEnabled: parsed.magnetEnabled ?? false,
         drawingsVisible: parsed.drawingsVisible ?? true,
+        chartSettings: mergeChartSettings(parsed.chartSettings),
       };
     }
   } catch {
@@ -174,6 +222,7 @@ function loadInitialChartState(): ChartTemplateData {
     pineScripts: [],
     magnetEnabled: false,
     drawingsVisible: true,
+    chartSettings: mergeChartSettings(DEFAULT_CHART_SETTINGS),
   };
 }
 
@@ -188,6 +237,11 @@ export default function TradingChart() {
 
   const [panes, setPanes] = useState<PaneConfig[]>(initialState.panes);
   const [activePaneIndex, setActivePaneIndex] = useState<number>(initialState.activePaneIndex);
+
+  const [chartSettings, setChartSettings] = useState<ChartSettingsConfig>(
+    initialState.chartSettings
+  );
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
 
   const [savedTemplates, setSavedTemplates] = useState<NamedChartTemplate[]>(() => {
     try {
@@ -275,6 +329,7 @@ export default function TradingChart() {
     pineScripts,
     magnetEnabled,
     drawingsVisible,
+    chartSettings,
   });
 
   useEffect(() => {
@@ -298,6 +353,7 @@ export default function TradingChart() {
     pineScripts,
     magnetEnabled,
     drawingsVisible,
+    chartSettings,
   ]);
 
   useEffect(() => {
@@ -384,6 +440,7 @@ export default function TradingChart() {
     setPineScripts(d.pineScripts || []);
     setMagnetEnabled(d.magnetEnabled);
     setDrawingsVisible(d.drawingsVisible);
+    setChartSettings(mergeChartSettings(d.chartSettings));
 
     setActiveTemplateName(tpl.name);
     localStorage.setItem('isan_pro_active_tpl_name_v1', tpl.name);
@@ -573,7 +630,11 @@ export default function TradingChart() {
 
   const handleTimeframeChange = (tf: string) => {
     setPanes((prev) =>
-      prev.map((p, idx) => (idx === activePaneIndex ? { ...p, timeframe: tf } : p))
+      prev.map((p, idx) =>
+        (chartSettings as any).syncTimeframes || idx === activePaneIndex
+          ? { ...p, timeframe: tf }
+          : p
+      )
     );
     setShowTfDropdown(false);
   };
@@ -599,6 +660,10 @@ export default function TradingChart() {
         document.activeElement?.tagName === 'INPUT';
 
       if (e.key === 'Escape') {
+        if (showSettingsModal) {
+          setShowSettingsModal(false);
+          return;
+        }
         if (maximizedPaneIndex !== null && activeTool === 'cursor' && !selectedShapeId) {
           setMaximizedPaneIndex(null);
         }
@@ -642,6 +707,7 @@ export default function TradingChart() {
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
+    showSettingsModal,
     replayMode,
     activePane.symbol,
     selectedShapeId,
@@ -659,6 +725,7 @@ export default function TradingChart() {
     showOrderBlocks,
     pineScripts,
     activeTemplateName,
+    chartSettings,
   ]);
 
   const drawingTools = [
@@ -702,19 +769,21 @@ export default function TradingChart() {
           symbol={paneSym}
           timeframe={panes[idx].timeframe}
           chartType={chartType}
+          chartSettings={chartSettings}
           isActive={isEffectiveSingle ? true : activePaneIndex === idx}
           showBorder={isMaximized ? false : showBorder}
           isMaximized={isMaximized}
           onToggleMaximize={() => handleToggleMaximizePane(idx)}
+          onOpenSettings={() => setShowSettingsModal(true)}
           activeTool={activeTool}
           magnetEnabled={magnetEnabled}
           drawingsVisible={drawingsVisible}
           sharedShapes={shapesBySymbol[paneSym] || []}
           selectedShapeId={selectedShapeId}
           onSelectShape={setSelectedShapeId}
-          onAddShape={(shape) => handleAddShapeForSymbol(paneSym, shape)}
-          onUpdateShape={(shape) => handleUpdateShapeForSymbol(paneSym, shape)}
-          onDeleteShape={(id) => handleDeleteShapeForSymbol(paneSym, id)}
+          onAddShape={(shape: DrawingShape) => handleAddShapeForSymbol(paneSym, shape)}
+          onUpdateShape={(shape: DrawingShape) => handleUpdateShapeForSymbol(paneSym, shape)}
+          onDeleteShape={(id: string) => handleDeleteShapeForSymbol(paneSym, id)}
           syncCrosshair={isEffectiveSingle ? false : syncCrosshair}
           syncedTime={isEffectiveSingle ? null : syncedTime}
           pineScripts={pineScripts}
@@ -1342,6 +1411,7 @@ export default function TradingChart() {
           </button>
           <button
             title="Cài đặt biểu đồ"
+            onClick={() => setShowSettingsModal(true)}
             className="p-1.5 hover:bg-[#f0f3fa] rounded text-gray-700 cursor-pointer"
           >
             <Settings size={15} />
@@ -1621,8 +1691,16 @@ export default function TradingChart() {
           </button>
         </div>
 
-        <div className="font-mono">UTC+7</div>
+        <div className="font-mono">{chartSettings.dataModification.timezone}</div>
       </footer>
+
+      {/* CHART SETTINGS MODAL */}
+      <ChartSettingsModal
+        isOpen={showSettingsModal}
+        value={chartSettings}
+        onClose={() => setShowSettingsModal(false)}
+        onApply={setChartSettings}
+      />
     </div>
   );
 }
