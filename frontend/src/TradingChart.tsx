@@ -1052,7 +1052,7 @@ export default function TradingChart() {
   const drawingTools = [
     { id: 'cursor' as DrawingTool, icon: Crosshair, title: 'Con trỏ (Click chọn & kéo sửa hình)' },
     { id: 'trendline' as DrawingTool, icon: Slash, title: 'Đường xu hướng (Trend Line)' },
-    { id: 'ray' as DrawingTool, icon: TrendingUp, title: 'Tia phóng thẳng (Ray)' },
+    { id: 'path' as DrawingTool, icon: TrendingUp, title: 'Đường gấp khúc nhiều đoạn (Path — Nhấp đúp để kết thúc)' },
     { id: 'arrow' as DrawingTool, icon: MoveUpRight, title: 'Mũi tên (Arrow)' },
     { id: 'hline' as DrawingTool, icon: Minus, title: 'Đường ngang (SNR)' },
     { id: 'vline' as DrawingTool, icon: SeparatorVertical, title: 'Đường dọc (Mốc phiên)' },
@@ -1588,6 +1588,8 @@ export default function TradingChart() {
               <span className="text-[11px] text-[#2962ff] bg-[#e3effd] px-2 py-0.5 rounded shrink-0">
                 {activeTool === 'long' || activeTool === 'short'
                   ? `Click 1 điểm đặt ${activeTool.toUpperCase()} · ESC hủy`
+                  : activeTool === 'path'
+                  ? 'Click nối từng đỉnh · Nhấp đúp kết thúc'
                   : 'Click vẽ (Sync all TFs) · ESC hủy'}
               </span>
             )}

@@ -7,6 +7,7 @@ import type {
   ISeriesApi,
   SeriesType,
   CandlestickData,
+  Coordinate,
 } from 'lightweight-charts';
 
 type DrawTarget = Parameters<IPrimitivePaneRenderer['draw']>[0];
@@ -14,7 +15,7 @@ type DrawTarget = Parameters<IPrimitivePaneRenderer['draw']>[0];
 export type DrawingTool =
   | 'cursor'
   | 'trendline'
-  | 'ray'
+  | 'path'
   | 'arrow'
   | 'hline'
   | 'vline'
@@ -37,6 +38,7 @@ export interface DrawingShape {
   type: Exclude<DrawingTool, 'cursor'>;
   p1: ChartPoint;
   p2?: ChartPoint;
+  points?: ChartPoint[];
   slPrice?: number;
   text?: string;
   color: string;
@@ -45,7 +47,10 @@ export interface DrawingShape {
 }
 
 export type HitTarget =
-  | { shapeId: string; handle: 'p1' | 'p2' | 'tp' | 'sl' | 'right' | 'body' }
+  | {
+      shapeId: string;
+      handle: 'p1' | 'p2' | 'tp' | 'sl' | 'right' | 'body' | `node:${number}`;
+    }
   | null;
 
 const FIB_LEVELS = [
@@ -192,7 +197,6 @@ class DrawingPaneRenderer implements IPrimitivePaneRenderer {
   private draftShape: DrawingShape | null;
   private selectedId: string | null;
   private isVisible: boolean;
-  private chart: IChartApi;
   private series: ISeriesApi<SeriesType>;
   private timeToXFn: (t: number) => number | null;
 
@@ -201,7 +205,6 @@ class DrawingPaneRenderer implements IPrimitivePaneRenderer {
     draftShape: DrawingShape | null,
     selectedId: string | null,
     isVisible: boolean,
-    chart: IChartApi,
     series: ISeriesApi<SeriesType>,
     timeToXFn: (t: number) => number | null
   ) {
@@ -209,7 +212,6 @@ class DrawingPaneRenderer implements IPrimitivePaneRenderer {
     this.draftShape = draftShape;
     this.selectedId = selectedId;
     this.isVisible = isVisible;
-    this.chart = chart;
     this.series = series;
     this.timeToXFn = timeToXFn;
   }
@@ -302,6 +304,49 @@ class DrawingPaneRenderer implements IPrimitivePaneRenderer {
           continue;
         }
 
+        // 4. PATH (ĐƯỜNG GẤP KHÚC NHIỀU ĐOẠN GIỐNG TRADINGVIEW)
+        if (shape.type === 'path') {
+          const pts =
+            shape.points && shape.points.length > 0
+              ? shape.points
+              : shape.p2
+              ? [shape.p1, shape.p2]
+              : [shape.p1];
+
+          const coords: { x: number; y: Coordinate }[] = [];
+          for (const pt of pts) {
+            const x = this.timeToXFn(pt.time);
+            const y = this.series.priceToCoordinate(pt.price);
+            if (x !== null && y !== null) {
+              coords.push({ x, y });
+            }
+          }
+
+          if (coords.length >= 2) {
+            ctx.strokeStyle = shape.color;
+            ctx.lineWidth = strokeWidth;
+            ctx.lineJoin = 'round';
+            ctx.lineCap = 'round';
+            applyStrokeStyle(ctx, lineStyle, strokeWidth);
+
+            ctx.beginPath();
+            ctx.moveTo(coords[0].x, coords[0].y);
+            for (let k = 1; k < coords.length; k++) {
+              ctx.lineTo(coords[k].x, coords[k].y);
+            }
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+
+          if (isSelected || shape.id === 'draft') {
+            for (const c of coords) {
+              drawAnchorHandle(ctx, c.x, c.y);
+            }
+          }
+          ctx.restore();
+          continue;
+        }
+
         if (x1 === null || y1 === null || !shape.p2) {
           ctx.restore();
           continue;
@@ -315,24 +360,15 @@ class DrawingPaneRenderer implements IPrimitivePaneRenderer {
           continue;
         }
 
-        // 4. ĐƯỜNG XU HƯỚNG (Trendline, Ray, Arrow)
-        if (shape.type === 'trendline' || shape.type === 'ray' || shape.type === 'arrow') {
+        // 5. ĐƯỜNG XU HƯỚNG & MŨI TÊN (Trendline, Arrow)
+        if (shape.type === 'trendline' || shape.type === 'arrow') {
           ctx.strokeStyle = shape.color;
           ctx.lineWidth = strokeWidth;
           applyStrokeStyle(ctx, lineStyle, strokeWidth);
 
-          let endX: number = x2;
-          let endY: number = y2;
-
-          if (shape.type === 'ray' && x2 !== x1) {
-            const slope = (y2 - y1) / (x2 - x1);
-            endX = x2 > x1 ? mediaSize.width : 0;
-            endY = y1 + slope * (endX - x1);
-          }
-
           ctx.beginPath();
           ctx.moveTo(x1, y1);
-          ctx.lineTo(endX, endY);
+          ctx.lineTo(x2, y2);
           ctx.stroke();
           ctx.setLineDash([]);
 
@@ -360,7 +396,7 @@ class DrawingPaneRenderer implements IPrimitivePaneRenderer {
           }
         }
 
-        // 5. VÙNG CUNG CẦU / ORDER BLOCK (Rectangle Box)
+        // 6. VÙNG CUNG CẦU / ORDER BLOCK (Rectangle Box)
         if (shape.type === 'box') {
           const left = Math.min(x1, x2);
           const top = Math.min(y1, y2);
@@ -386,7 +422,7 @@ class DrawingPaneRenderer implements IPrimitivePaneRenderer {
           }
         }
 
-        // 6. FIBONACCI RETRACEMENT
+        // 7. FIBONACCI RETRACEMENT
         if (shape.type === 'fib') {
           const left = Math.min(x1, x2);
           const right = Math.max(x1, x2, left + 80);
@@ -434,7 +470,7 @@ class DrawingPaneRenderer implements IPrimitivePaneRenderer {
           }
         }
 
-        // 7. LONG / SHORT POSITION CHUẨN TRADINGVIEW (4 TAY CẦM ĐỘC LẬP + 3 BADGE TÁCH RỜI KHI CHỌN)
+        // 8. LONG / SHORT POSITION
         if (shape.type === 'long' || shape.type === 'short') {
           const { isLong, entryPrice, tpPrice, slPrice, rewardDist, riskDist } =
             resolvePositionLevels(shape);
@@ -449,19 +485,16 @@ class DrawingPaneRenderer implements IPrimitivePaneRenderer {
             const width = right - left;
             const centerX = left + width / 2;
 
-            // Vùng Take Profit (Xanh ngọc)
             const tpTop = Math.min(yEntry, yTp);
             const tpHeight = Math.abs(yTp - yEntry);
             ctx.fillStyle = 'rgba(8, 153, 129, 0.18)';
             ctx.fillRect(left, tpTop, width, tpHeight);
 
-            // Vùng Stop Loss (Đỏ / Xám đỏ)
             const slTop = Math.min(yEntry, ySl);
             const slHeight = Math.abs(ySl - yEntry);
             ctx.fillStyle = 'rgba(242, 54, 69, 0.18)';
             ctx.fillRect(left, slTop, width, slHeight);
 
-            // Đường biên Entry nét đứt ngang giữa 2 vùng
             ctx.strokeStyle = '#787b86';
             ctx.lineWidth = 1.2;
             ctx.setLineDash([4, 3]);
@@ -471,7 +504,6 @@ class DrawingPaneRenderer implements IPrimitivePaneRenderer {
             ctx.stroke();
             ctx.setLineDash([]);
 
-            // Đường viền đỉnh TP & đáy SL
             ctx.strokeStyle = '#089981';
             ctx.lineWidth = Math.max(1.2, baseWidth * 0.75);
             ctx.beginPath();
@@ -485,7 +517,6 @@ class DrawingPaneRenderer implements IPrimitivePaneRenderer {
             ctx.lineTo(right, ySl);
             ctx.stroke();
 
-            // 3 Badge tách biệt giống TradingView chỉ hiện khi đang chọn hoặc đang kéo vẽ
             if (isSelected || shape.id === 'draft') {
               const tpPct = entryPrice > 0 ? (rewardDist / entryPrice) * 100 : 0;
               const slPct = entryPrice > 0 ? (riskDist / entryPrice) * 100 : 0;
@@ -510,8 +541,6 @@ class DrawingPaneRenderer implements IPrimitivePaneRenderer {
               );
             }
 
-            // 4 tay cầm vuông bo góc chuẩn TradingView:
-            // 3 tay cầm dọc mép trái (TP, Entry, SL) + 1 tay cầm kéo ngang mép phải Entry
             if (isSelected) {
               drawSquareAnchorHandle(ctx, left, yTp);
               drawSquareAnchorHandle(ctx, left, yEntry);
@@ -521,7 +550,7 @@ class DrawingPaneRenderer implements IPrimitivePaneRenderer {
           }
         }
 
-        // 8. THƯỚC ĐO (Measure Tool)
+        // 9. THƯỚC ĐO (Measure Tool)
         if (shape.type === 'ruler') {
           const isUp = shape.p2.price >= shape.p1.price;
           const mainColor = isUp ? '#089981' : '#f23645';
@@ -582,7 +611,6 @@ class DrawingPaneView implements IPrimitivePaneView {
       draftShape,
       selectedId,
       isVisible,
-      chart,
       series,
       (t) => this.primitive.timeToX(t)
     );
@@ -723,12 +751,48 @@ export class ChartDrawingPrimitive {
         continue;
       }
 
+      // Hit test riêng cho Path (từng đỉnh tròn + từng đoạn thẳng)
+      if (shape.type === 'path') {
+        const pts =
+          shape.points && shape.points.length > 0
+            ? shape.points
+            : shape.p2
+            ? [shape.p1, shape.p2]
+            : [shape.p1];
+
+        const coords = pts.map((pt) => ({
+          x: this.timeToX(pt.time),
+          y: this.series!.priceToCoordinate(pt.price),
+        }));
+
+        for (let idx = 0; idx < coords.length; idx++) {
+          const c = coords[idx];
+          if (c.x !== null && c.y !== null && Math.hypot(px - c.x, py - c.y) <= TOLERANCE + 2) {
+            return { shapeId: shape.id, handle: `node:${idx}` };
+          }
+        }
+
+        for (let idx = 0; idx < coords.length - 1; idx++) {
+          const c1 = coords[idx];
+          const c2 = coords[idx + 1];
+          if (
+            c1.x !== null &&
+            c1.y !== null &&
+            c2.x !== null &&
+            c2.y !== null &&
+            distToSegment(px, py, c1.x, c1.y, c2.x, c2.y) <= TOLERANCE
+          ) {
+            return { shapeId: shape.id, handle: 'body' };
+          }
+        }
+        continue;
+      }
+
       if (x1 === null || y1 === null || !shape.p2) continue;
       const x2 = this.timeToX(shape.p2.time);
       const y2 = this.series.priceToCoordinate(shape.p2.price);
       if (x2 === null || y2 === null) continue;
 
-      // Hit test riêng cho Long / Short Position (4 tay cầm chuẩn TradingView)
       if (shape.type === 'long' || shape.type === 'short') {
         const { tpPrice, slPrice } = resolvePositionLevels(shape);
         const yEntry = y1;
@@ -739,19 +803,15 @@ export class ChartDrawingPrimitive {
         const left = Math.min(x1, x2);
         const right = Math.max(x1, x2, left + 90);
 
-        // 1. Tay cầm TP (mép trái, đỉnh TP)
         if (Math.hypot(px - left, py - yTp) <= TOLERANCE + 2) {
           return { shapeId: shape.id, handle: 'tp' };
         }
-        // 2. Tay cầm SL (mép trái, đáy SL)
         if (Math.hypot(px - left, py - ySl) <= TOLERANCE + 2) {
           return { shapeId: shape.id, handle: 'sl' };
         }
-        // 3. Tay cầm Entry (mép trái, đường Entry)
         if (Math.hypot(px - left, py - yEntry) <= TOLERANCE + 2) {
           return { shapeId: shape.id, handle: 'p1' };
         }
-        // 4. Tay cầm kéo ngang (mép phải, đường Entry)
         if (Math.hypot(px - right, py - yEntry) <= TOLERANCE + 2) {
           return { shapeId: shape.id, handle: 'right' };
         }
@@ -773,12 +833,6 @@ export class ChartDrawingPrimitive {
 
       if (shape.type === 'trendline' || shape.type === 'arrow') {
         if (distToSegment(px, py, x1, y1, x2, y2) <= TOLERANCE) {
-          return { shapeId: shape.id, handle: 'body' };
-        }
-      } else if (shape.type === 'ray') {
-        const farX = x2 > x1 ? x1 + (x2 - x1) * 50 : x1 - (x1 - x2) * 50;
-        const farY = y1 + (y2 - y1) * 50;
-        if (distToSegment(px, py, x1, y1, farX, farY) <= TOLERANCE) {
           return { shapeId: shape.id, handle: 'body' };
         }
       } else if (

@@ -26,6 +26,7 @@ import {
   type DrawingTool,
   type DrawingShape,
   type ChartPoint,
+  type HitTarget,
 } from './DrawingPrimitive';
 import { compileAndRunPine } from './pineCompiler';
 import { LuxOrderBlockPrimitive } from './OrderBlockIndicator';
@@ -249,6 +250,7 @@ export default function ChartPane({
   const onMt5AccountSyncRef = useRef(onMt5AccountSync);
   const onOrderResultMessageRef = useRef(onOrderResultMessage);
   const firstPointRef = useRef<ChartPoint | null>(null);
+  const pathPointsRef = useRef<ChartPoint[]>([]);
   const pineScriptsRef = useRef<ActivePineScript[]>(pineScripts);
   const showVsaRef = useRef<boolean>(showVsaVolume);
   const sharedShapesRef = useRef<DrawingShape[]>(sharedShapes);
@@ -256,10 +258,11 @@ export default function ChartPane({
   const onSelectShapeRef = useRef(onSelectShape);
   const onAddShapeRef = useRef(onAddShape);
   const onUpdateShapeRef = useRef(onUpdateShape);
+  const onToolUsedRef = useRef(onToolUsed);
 
   const dragStateRef = useRef<{
     shapeId: string;
-    handle: 'p1' | 'p2' | 'tp' | 'sl' | 'right' | 'body';
+    handle: NonNullable<HitTarget>['handle'];
     startPoint: ChartPoint;
     origShape: DrawingShape;
   } | null>(null);
@@ -280,6 +283,30 @@ export default function ChartPane({
     price: number | null;
   } | null>(null);
   const [copiedPriceToast, setCopiedPriceToast] = useState(false);
+
+  const finishPathDrawing = () => {
+    const pts = pathPointsRef.current;
+    if (pts.length >= 2) {
+      const newShape: DrawingShape = {
+        id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        type: 'path',
+        p1: pts[0],
+        p2: pts[pts.length - 1],
+        points: [...pts],
+        color: '#2962ff',
+        lineWidth: 2,
+        lineStyle: 'solid',
+      };
+      onAddShapeRef.current(newShape);
+      onSelectShapeRef.current(newShape.id);
+    }
+    pathPointsRef.current = [];
+    firstPointRef.current = null;
+    drawingPrimitiveRef.current?.setDraft(null);
+    if (pts.length >= 2) {
+      onToolUsedRef.current();
+    }
+  };
 
   const resetChartViewWithOffset = (
     chart: IChartApi | null,
@@ -314,6 +341,11 @@ export default function ChartPane({
     e.preventDefault();
     e.stopPropagation();
     onSelectPane();
+
+    if (activeToolRef.current === 'path' && pathPointsRef.current.length > 0) {
+      finishPathDrawing();
+      return;
+    }
 
     const container = chartContainerRef.current;
     const candleSeries = candleSeriesRef.current;
@@ -369,8 +401,15 @@ export default function ChartPane({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && contextMenu) {
-        setContextMenu(null);
+      if (e.key === 'Escape') {
+        if (contextMenu) setContextMenu(null);
+        if (activeToolRef.current === 'path' && pathPointsRef.current.length > 0) {
+          finishPathDrawing();
+        }
+      }
+      if (e.key === 'Enter' && activeToolRef.current === 'path' && pathPointsRef.current.length >= 2) {
+        e.preventDefault();
+        finishPathDrawing();
       }
       if (isActive && e.altKey && e.key.toLowerCase() === 'r') {
         e.preventDefault();
@@ -412,11 +451,13 @@ export default function ChartPane({
     onPickLimitPriceRef.current = onPickLimitPrice;
     onMt5AccountSyncRef.current = onMt5AccountSync;
     onOrderResultMessageRef.current = onOrderResultMessage;
-  }, [onPickLimitPrice, onMt5AccountSync, onOrderResultMessage]);
+    onToolUsedRef.current = onToolUsed;
+  }, [onPickLimitPrice, onMt5AccountSync, onOrderResultMessage, onToolUsed]);
 
   useEffect(() => {
     activeToolRef.current = isActive ? activeTool : 'cursor';
     firstPointRef.current = null;
+    pathPointsRef.current = [];
     drawingPrimitiveRef.current?.setDraft(null);
   }, [activeTool, isActive]);
 
@@ -878,6 +919,12 @@ export default function ChartPane({
       }
     };
 
+    const handleDoubleClick = () => {
+      if (activeToolRef.current === 'path' && pathPointsRef.current.length >= 2) {
+        finishPathDrawing();
+      }
+    };
+
     const handleMouseMove = (e: MouseEvent) => {
       const drag = dragStateRef.current;
       if (!drag) return;
@@ -890,43 +937,58 @@ export default function ChartPane({
 
       const { origShape, handle, startPoint } = drag;
       const updated: DrawingShape = { ...origShape };
-      const isPosTool = origShape.type === 'long' || origShape.type === 'short';
 
-      if (handle === 'p1') {
-        if (isPosTool) {
-          updated.p1 = { time: currentPt.time, price: Number(currentPt.price.toFixed(2)) };
-        } else {
-          updated.p1 = currentPt;
+      if (handle.startsWith('node:') && origShape.type === 'path') {
+        const nodeIndex = Number(handle.split(':')[1]);
+        const basePts =
+          origShape.points && origShape.points.length > 0
+            ? [...origShape.points]
+            : origShape.p2
+            ? [origShape.p1, origShape.p2]
+            : [origShape.p1];
+        if (nodeIndex >= 0 && nodeIndex < basePts.length) {
+          basePts[nodeIndex] = currentPt;
+          updated.points = basePts;
+          updated.p1 = basePts[0];
+          updated.p2 = basePts[basePts.length - 1];
         }
-      } else if (handle === 'p2' && origShape.p2) {
-        updated.p2 = currentPt;
-      } else if (handle === 'tp' && origShape.p2) {
+      } else if (handle === 'tp' && (origShape.type === 'long' || origShape.type === 'short')) {
         updated.p2 = {
-          time: origShape.p2.time,
-          price: Number(currentPt.price.toFixed(2)),
+          time: origShape.p2 ? origShape.p2.time : origShape.p1.time,
+          price: currentPt.price,
         };
-      } else if (handle === 'sl') {
-        updated.slPrice = Number(currentPt.price.toFixed(2));
-      } else if (handle === 'right' && origShape.p2) {
+      } else if (handle === 'sl' && (origShape.type === 'long' || origShape.type === 'short')) {
+        updated.slPrice = currentPt.price;
+      } else if (handle === 'right' && (origShape.type === 'long' || origShape.type === 'short')) {
         updated.p2 = {
           time: currentPt.time,
-          price: origShape.p2.price,
+          price: origShape.p2 ? origShape.p2.price : origShape.p1.price,
         };
+      } else if (handle === 'p1') {
+        updated.p1 = currentPt;
+      } else if (handle === 'p2' && origShape.p2) {
+        updated.p2 = currentPt;
       } else if (handle === 'body') {
         const dt = currentPt.time - startPoint.time;
         const dp = currentPt.price - startPoint.price;
         updated.p1 = {
           time: origShape.p1.time + dt,
-          price: Number((origShape.p1.price + dp).toFixed(2)),
+          price: origShape.p1.price + dp,
         };
         if (origShape.p2) {
           updated.p2 = {
             time: origShape.p2.time + dt,
-            price: Number((origShape.p2.price + dp).toFixed(2)),
+            price: origShape.p2.price + dp,
           };
         }
         if (origShape.slPrice !== undefined) {
-          updated.slPrice = Number((origShape.slPrice + dp).toFixed(2));
+          updated.slPrice = origShape.slPrice + dp;
+        }
+        if (origShape.points && origShape.points.length > 0) {
+          updated.points = origShape.points.map((pt) => ({
+            time: pt.time + dt,
+            price: pt.price + dp,
+          }));
         }
       }
 
@@ -941,6 +1003,7 @@ export default function ChartPane({
     };
 
     container.addEventListener('mousedown', handleMouseDown, true);
+    container.addEventListener('dblclick', handleDoubleClick);
     window.addEventListener('mousemove', handleMouseMove);
     window.addEventListener('mouseup', handleMouseUp);
 
@@ -1020,41 +1083,24 @@ export default function ChartPane({
         return;
       }
 
-      if (tool === 'long' || tool === 'short') {
-        const isLong = tool === 'long';
-        const tfSec = TF_SECONDS[timeframeRef.current] || 900;
-        const list = candlesDataRef.current;
-
-        let stepPrice = 5;
-        if (list.length > 0) {
-          const recent = list.slice(-30);
-          const hi = Math.max(...recent.map((c) => c.high));
-          const lo = Math.min(...recent.map((c) => c.low));
-          const span = hi - lo;
-          if (span > 0) stepPrice = Number((span * 0.15).toFixed(2)) || 5;
+      if (tool === 'path') {
+        const prevPts = pathPointsRef.current;
+        const lastPt = prevPts[prevPts.length - 1];
+        if (!lastPt || lastPt.time !== clickedPoint.time || lastPt.price !== clickedPoint.price) {
+          const nextPts = [...prevPts, clickedPoint];
+          pathPointsRef.current = nextPts;
+          firstPointRef.current = nextPts[0];
+          drawingPrimitive.setDraft({
+            id: 'draft',
+            type: 'path',
+            p1: nextPts[0],
+            p2: clickedPoint,
+            points: nextPts,
+            color: '#2962ff',
+            lineWidth: 2,
+            lineStyle: 'solid',
+          });
         }
-
-        const entryPrice = Number(clickedPoint.price.toFixed(2));
-        const slPrice = Number(
-          (isLong ? entryPrice - stepPrice : entryPrice + stepPrice).toFixed(2)
-        );
-        const tpPrice = Number(
-          (isLong ? entryPrice + stepPrice * 2 : entryPrice - stepPrice * 2).toFixed(2)
-        );
-
-        const newShape: DrawingShape = {
-          id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          type: tool,
-          p1: { time: clickedPoint.time, price: entryPrice },
-          p2: { time: clickedPoint.time + tfSec * 15, price: tpPrice },
-          slPrice,
-          color: isLong ? '#089981' : '#f23645',
-          lineWidth: 2,
-          lineStyle: 'solid',
-        };
-        onAddShapeRef.current(newShape);
-        onSelectShapeRef.current(newShape.id);
-        onToolUsed();
         return;
       }
 
@@ -1111,13 +1157,29 @@ export default function ChartPane({
         setHoveringShape(false);
       }
 
+      if (tool === 'path' && pathPointsRef.current.length > 0 && param.point) {
+        const hoverPoint = resolveChartPoint(param.point, param.time, true);
+        if (hoverPoint) {
+          const previewPts = [...pathPointsRef.current, hoverPoint];
+          drawingPrimitive.setDraft({
+            id: 'draft',
+            type: 'path',
+            p1: previewPts[0],
+            p2: hoverPoint,
+            points: previewPts,
+            color: '#2962ff',
+            lineWidth: 2,
+            lineStyle: 'solid',
+          });
+        }
+        return;
+      }
+
       if (
         tool !== 'cursor' &&
         tool !== 'hline' &&
         tool !== 'vline' &&
         tool !== 'text' &&
-        tool !== 'long' &&
-        tool !== 'short' &&
         firstPointRef.current &&
         param.point
       ) {
@@ -1175,6 +1237,7 @@ export default function ChartPane({
 
     return () => {
       container.removeEventListener('mousedown', handleMouseDown, true);
+      container.removeEventListener('dblclick', handleDoubleClick);
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
       if (replayTimerRef.current !== null) {
@@ -1393,7 +1456,7 @@ export default function ChartPane({
             return;
           }
 
-          if (lastCandle && Number(lastCandle.time) === Number(candleTime)) {
+          if (lastCandle && Number(candleTime) === Number(candleTime)) {
             const updated: CandleWithVolume = {
               time: candleTime,
               open: lastCandle.open,
@@ -1687,6 +1750,11 @@ export default function ChartPane({
           >
             {timeframe}
           </span>
+          {activeTool === 'path' && isActive && (
+            <span className="text-[10px] bg-blue-600 text-white px-1.5 py-0.5 rounded font-semibold">
+              Click nối điểm · Double-click / Enter để xong
+            </span>
+          )}
           {pickingLimitPrice && (
             <span className="text-[10px] bg-blue-600 text-white px-1.5 py-0.5 rounded font-semibold">
               Click chart chọn giá Limit
