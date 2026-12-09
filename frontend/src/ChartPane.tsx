@@ -1456,7 +1456,7 @@ export default function ChartPane({
             return;
           }
 
-          if (lastCandle && Number(candleTime) === Number(candleTime)) {
+          if (lastCandle && Number(lastCandle.time) === Number(candleTime)) {
             const updated: CandleWithVolume = {
               time: candleTime,
               open: lastCandle.open,
